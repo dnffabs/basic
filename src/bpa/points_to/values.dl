@@ -27,7 +27,7 @@
 .decl access_seed(ctx: unsigned, kind: symbol, access: unsigned, location: Value)
 .decl seeded(ctx: unsigned, kind: symbol, access: unsigned)
 .decl strong(ctx: unsigned, point: unsigned, location: Value, bytes: unsigned)
-.decl havoc(ctx: unsigned, point: unsigned, site: unsigned, scope: symbol)
+.decl havoc(ctx: unsigned, point: unsigned, scope: symbol, origin: unsigned, site: unsigned)
 .decl stack_transfer(ctx: unsigned, access: unsigned)
 .decl image(location: Value, bytes: unsigned, endian: symbol, value: Value)
 .decl indirect_operand(ctx: unsigned, site: unsigned, expr: unsigned)

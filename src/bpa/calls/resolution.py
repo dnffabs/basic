@@ -14,6 +14,7 @@ from bpa.pipeline import run_m3
 from bpa.points_to import run_m6
 from bpa.points_to.analysis import StageFacts
 from bpa.registers import run_m5
+from bpa.round_reuse import RoundSolverCache
 from bpa.vex import read_facts
 
 
@@ -137,7 +138,7 @@ class CallGraph:
                                   target_name=name, target_kind="external", first_seen_round=0, source="m2")
                              for name in sorted(names) if (site, name) not in covered_external)
         returns = [dict(zip(("caller_context", "call_site", "return_context", "return_block", "continuation"), map(int, row)))
-                   for row in m5.read("return_link")]
+                   for row in sorted(m5.read("return_link"), key=lambda row: tuple(map(int, row)))]
         edges.sort(key=lambda edge: (edge["site"], edge["target"] is None, edge["target"] or 0, edge["target_name"] or ""))
         return dict(edges=edges, return_links=returns,
                     additional_continuations=sorted(self.additional_continuations()))
@@ -167,7 +168,8 @@ class CallGraph:
 
 
 def run_m7(binary: str | Path, output: str | Path, *, m3_path: str | Path | None = None,
-           m4_path: str | Path | None = None, mapped_base: int | None = None, souffle: str = "souffle") -> dict:
+           m4_path: str | Path | None = None, mapped_base: int | None = None, souffle: str = "souffle",
+           reuse_rounds: bool = True) -> dict:
     """Publish a fixed point of accepted call edges and the final M5/M6 evidence."""
     binary, output = Path(binary).resolve(), Path(output).resolve()
     if m3_path is None:
@@ -200,49 +202,64 @@ def run_m7(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
     del raw
     dest = output / "m7"
     dest.mkdir(parents=True, exist_ok=True)
-    iterations = []
+    iterations, reuse_log = [], []
+    context_ids = {}
+    m5_cache = RoundSolverCache() if reuse_rounds else None
+    m6_cache = RoundSolverCache() if reuse_rounds else None
+    previous_work = None
     with tempfile.TemporaryDirectory(prefix=".m7-", dir=dest) as scratch:
         while True:
-            with tempfile.TemporaryDirectory(prefix="round-", dir=scratch) as directory:
-                work = Path(directory)
-                run_m5(binary, work, m3_path=m3, souffle=souffle,
-                       additional_call_targets=[pair for pair, found in graph.call_edges.items() if found],
-                       additional_tail_targets=graph.tail_edges, opaque_sites=graph.opaque_sites,
-                       additional_continuations=graph.additional_continuations())
-                run_m6(binary, work, m3_path=m3, m4_path=m4, m5_path=work / "m5", souffle=souffle)
-                m5 = StageFacts(work / "m5", "m5", m3_hash, binary_hash)
-                m6 = StageFacts(work / "m6", "m6", m3_hash, binary_hash)
-                if m6.meta["m4_manifest_sha256"] != m4_input.digest or m6.meta["m5_manifest_sha256"] != m5.digest:
-                    raise ValueError("M7 analysis inputs changed during iteration")
-                values = graph.observations(m6)
-                round_result = graph.extend(values, len(iterations) + 1)
-                iterations.append(round_result)
-                if any(round_result[key] for key in ("new_call_edges", "new_tail_edges", "new_opaque_sites")):
-                    continue
+            work = Path(tempfile.mkdtemp(prefix="round-", dir=scratch))
+            m5_result = run_m5(binary, work, m3_path=m3, souffle=souffle,
+                               additional_call_targets=[pair for pair, found in graph.call_edges.items() if found],
+                               additional_tail_targets=graph.tail_edges, opaque_sites=graph.opaque_sites,
+                               additional_continuations=graph.additional_continuations(),
+                               context_ids=context_ids, round_cache=m5_cache)
+            m6_result = run_m6(binary, work, m3_path=m3, m4_path=m4, m5_path=work / "m5", souffle=souffle,
+                               round_cache=m6_cache)
+            if reuse_rounds:
+                reuse_log.append(dict(m5=m5_result["round_reuse"], m6=m6_result["round_reuse"]))
+            if previous_work is not None:
+                shutil.rmtree(previous_work)
+            m5 = StageFacts(work / "m5", "m5", m3_hash, binary_hash)
+            m6 = StageFacts(work / "m6", "m6", m3_hash, binary_hash)
+            if m6.meta["m4_manifest_sha256"] != m4_input.digest or m6.meta["m5_manifest_sha256"] != m5.digest:
+                raise ValueError("M7 analysis inputs changed during iteration")
+            values = graph.observations(m6)
+            round_result = graph.extend(values, len(iterations) + 1)
+            iterations.append(round_result)
+            if any(round_result[key] for key in ("new_call_edges", "new_tail_edges", "new_opaque_sites")):
+                if reuse_rounds:
+                    previous_work = work
+                else:
+                    shutil.rmtree(work)
+                continue
 
-                sites = graph.indirect_calls(values, m5)
-                reports = {"call_graph.json": graph.call_graph(m5), "indirect_calls.json": {"sites": sites},
-                           "iterations.json": {"rounds": iterations}}
-                for name, data in reports.items():
-                    write_json(work / name, data, binary=binary)
-                hashes = {name: _digest(work / name) for name in reports}
-                hashes.update({"m5/manifest.json": m5.digest, "m6/manifest.json": m6.digest})
-                generation = "analysis-" + hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
-                if _digest(m3 / "manifest.json") != m3_hash or _digest(m4 / "manifest.json") != m4_input.digest:
-                    raise ValueError("M7 inputs changed before publication")
-                try:
-                    work.rename(dest / generation)
-                except OSError:
-                    if not all((dest / generation / name).is_file() and _digest(dest / generation / name) == digest
-                               for name, digest in hashes.items()):
-                        raise
-                counts = dict(call_edges=len(reports["call_graph.json"]["edges"]), indirect_sites=len(sites),
-                              new_call_edges=sum(found > 0 for found in graph.call_edges.values()),
-                              tail_edges=len(graph.tail_edges), new_tail_edges=sum(found > 0 for found in graph.tail_edges.values()))
-                for status in ("resolved", "partial", "unresolved", "unreachable"):
-                    counts[status] = sum(site["status"] == status for site in sites)
-                result = dict(stage="M7", schema="bpa.m7.v1", address_space="elf-va", binary_sha256=binary_hash,
-                              m3_manifest_sha256=m3_hash, m4_manifest_sha256=m4_input.digest, converged=True,
-                              iterations=len(iterations), results_dir=generation, files=hashes, counts=counts)
-                write_json(dest / "manifest.json", result, binary=binary)
-                return result
+            sites = graph.indirect_calls(values, m5)
+            reports = {"call_graph.json": graph.call_graph(m5), "indirect_calls.json": {"sites": sites},
+                       "iterations.json": {"rounds": iterations}}
+            for name, data in reports.items():
+                write_json(work / name, data, binary=binary)
+            hashes = {name: _digest(work / name) for name in reports}
+            hashes.update({"m5/manifest.json": m5.digest, "m6/manifest.json": m6.digest})
+            generation = "analysis-" + hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+            if _digest(m3 / "manifest.json") != m3_hash or _digest(m4 / "manifest.json") != m4_input.digest:
+                raise ValueError("M7 inputs changed before publication")
+            try:
+                work.rename(dest / generation)
+            except OSError:
+                if not all((dest / generation / name).is_file() and _digest(dest / generation / name) == digest
+                           for name, digest in hashes.items()):
+                    raise
+            counts = dict(call_edges=len(reports["call_graph.json"]["edges"]), indirect_sites=len(sites),
+                          new_call_edges=sum(found > 0 for found in graph.call_edges.values()),
+                          tail_edges=len(graph.tail_edges), new_tail_edges=sum(found > 0 for found in graph.tail_edges.values()))
+            for status in ("resolved", "partial", "unresolved", "unreachable"):
+                counts[status] = sum(site["status"] == status for site in sites)
+            result = dict(stage="M7", schema="bpa.m7.v1", address_space="elf-va", binary_sha256=binary_hash,
+                          m3_manifest_sha256=m3_hash, m4_manifest_sha256=m4_input.digest, converged=True,
+                          iterations=len(iterations), results_dir=generation, files=hashes, counts=counts)
+            if reuse_rounds:
+                result["round_reuse"] = reuse_log
+            write_json(dest / "manifest.json", result, binary=binary)
+            return result

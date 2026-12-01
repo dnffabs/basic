@@ -37,8 +37,11 @@ need(c, p, [l, n, e]) :- flow(c, p, d, r), need(d, r, [l, n, e]), !strong(c, p, 
 
 .decl reaching(ctx: unsigned, point: unsigned, query: Query, origin: unsigned, kind: symbol, def: unsigned, full: unsigned)
 reaching(c, p, q, 0, "initial", 0, 1) :- root(c, p), need(c, p, q).
-reaching(d, r, [l, n, e], o, k, s, f) :- flow(c, p, d, r), need(d, r, [l, n, e]),
-    reaching(c, p, [l, n, e], o, k, s, f), !strong(c, p, l, n).
+// Match the complete query before unpacking the fields used by strong updates.
+.decl query_slot(query: Query, location: Value, bytes: unsigned)
+query_slot([l, n, e], l, n) :- read_request(_, _, _, _, [l, n, e]).
+reaching(d, r, q, o, k, s, f) :- flow(c, p, d, r), need(d, r, q),
+    reaching(c, p, q, o, k, s, f), query_slot(q, l, n), !strong(c, p, l, n).
 
 .decl writes(ctx: unsigned, point: unsigned, kind: symbol, access: unsigned, location: Value, bytes: unsigned, endian: symbol)
 writes(c, p, k, a, l, n, e) :- store_at(c, k, a, p, _, _, n, e, _), target(c, k, a, l, n).
@@ -75,10 +78,10 @@ reaching(d, r, [q, n, e], c, k, a, 0) :- flow(c, p, d, r), need(d, r, [q, n, e])
     (t = "stack"; t = "stack_any").
 .decl readonly_global(block: unsigned)
 .input readonly_global
-reaching(d, r, [q, n, e], c, "opaque", s, 0) :- flow(c, p, d, r), need(d, r, [q, n, e]),
-    havoc(c, p, s, "mutable"), q = [t, b, _, _, _], (t != "global"; !readonly_global(b)).
-reaching(d, r, [q, n, e], c, "opaque", s, 0) :- flow(c, p, d, r), need(d, r, [q, n, e]),
-    havoc(c, p, s, "heap"), q = ["heap", _, _, _, _].
+reaching(d, r, [q, n, e], o, "opaque", s, 0) :- flow(c, p, d, r), need(d, r, [q, n, e]),
+    havoc(c, p, "mutable", o, s), q = [t, b, _, _, _], (t != "global"; !readonly_global(b)).
+reaching(d, r, [q, n, e], o, "opaque", s, 0) :- flow(c, p, d, r), need(d, r, [q, n, e]),
+    havoc(c, p, "heap", o, s), q = ["heap", _, _, _, _].
 
 .decl observed(ctx: unsigned, kind: symbol, access: unsigned, query: Query, origin: unsigned, def_kind: symbol, def: unsigned, full: unsigned)
 observed(c, k, a, q, o, t, d, f) :- read_request(c, k, a, p, q), reaching(c, p, q, o, t, d, f).

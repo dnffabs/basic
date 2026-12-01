@@ -61,6 +61,37 @@ class CallResolutionTests(unittest.TestCase):
     def test_pie_callbacks_x86(self):
         self.assert_callbacks("-m32")
 
+    def test_round_reuse_matches_full_recomputation(self):
+        source = self.root / "with_independent_function.c"
+        source.write_text((SOURCES / "m7_callbacks.c").read_text() + """
+        static volatile int cell;
+        int independent(int x) { cell = x; return cell; }
+        """)
+        binary, _, _, _ = self.analyze(source, "-O0", "-fPIE", "-pie")
+        cached = self.root / "analysis"
+        full = self.root / "full"
+        fresh = run_m7(binary, full, m3_path=cached / "m3", m4_path=cached / "m4", reuse_rounds=False)
+        report = json.loads((cached / "m7/manifest.json").read_text())
+        rounds = report["round_reuse"]
+        self.assertGreaterEqual(len(rounds), 3)
+        for stage in ("m5", "m6"):
+            self.assertEqual(rounds[0][stage]["reused"], 0)
+            self.assertTrue(any(row[stage]["reused"] > 0 for row in rounds[1:]))
+            self.assertTrue(any(row[stage]["solved"] > 0 for row in rounds[1:]))
+        left = cached / "m7" / report["results_dir"]
+        right = full / "m7" / fresh["results_dir"]
+        for name in ("call_graph.json", "indirect_calls.json", "iterations.json"):
+            self.assertEqual((left / name).read_bytes(), (right / name).read_bytes(), name)
+        for stage in ("m5", "m6"):
+            directories = []
+            for published in (left / stage, right / stage):
+                metadata = json.loads((published / "manifest.json").read_text())
+                directories.append(published / metadata["facts_dir"])
+            for relation in directories[0].glob("*.facts"):
+                self.assertEqual(sorted(relation.read_text().splitlines()),
+                                 sorted((directories[1] / relation.name).read_text().splitlines()),
+                                 relation.name)
+
     def test_tail_return_reaches_original_caller(self):
         binary, graph, sites, symbols = self.analyze("m7_tail.S", "-nostdlib", "-no-pie")
         self.assertEqual(subprocess.run([binary]).returncode, 9)

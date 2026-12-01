@@ -15,6 +15,7 @@ from networkx import DiGraph, strongly_connected_components
 
 from bpa.artifacts import write_json
 from bpa.model import BinaryInfo
+from bpa.round_reuse import components
 from bpa.vex import read_facts
 
 
@@ -29,6 +30,8 @@ INPUTS = """seed def_seed def_rhs read_def partial copy cast select_value arithm
     number_value pointer_size limits alias displacement flow root load_at store_at access_seed
     seeded strong havoc stack_transfer image indirect_operand readonly_global guarded_result expression
     global_start comparison""".split()
+SHARED_INPUTS = {"numeric", "number_value", "pointer_size", "limits", "displacement", "image",
+                 "global_start", "readonly_global"}
 UNKNOWN = ("unknown", 0, 0, 0, 0)
 LIMIT = 1 << 60
 CAST = re.compile(r"Iop_(\d+)(HI|U|S)?to(\d+)$")
@@ -37,6 +40,38 @@ BINARY = re.compile(r"Iop_(Add|Sub|Mul|And|Or|Xor|Shl|Shr|Sar|CmpEQ|CmpNE)(\d+)$
 
 def _digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def _compact_memory_flow(edges, events):
+    """Skip single-successor points between memory events and CFG branches."""
+    successors = {}
+    for ctx, point, next_ctx, next_point in edges:
+        source = (ctx, point)
+        if source not in events:
+            successors[source] = None if source in successors else (next_ctx, next_point)
+
+    redirects = {}
+    for start, successor in successors.items():
+        if successor is None or start in redirects:
+            continue
+        current = start
+        path = []
+        while current not in redirects and (successor := successors.get(current)) is not None:
+            path.append(current)
+            redirects[current] = None
+            current = successor
+        target = redirects.get(current, current)
+        # Leave cycles with no exit intact, including any path that leads to them.
+        if target is not None:
+            for point in path:
+                redirects[point] = target
+
+    compact = set()
+    for ctx, point, next_ctx, next_point in edges:
+        if redirects.get((ctx, point)) is None:
+            destination = redirects.get((next_ctx, next_point)) or (next_ctx, next_point)
+            compact.add((ctx, point, *destination))
+    return compact
 
 
 class StageFacts:
@@ -462,11 +497,13 @@ class Inputs:
                                 and owner == self.contexts[ctx][0] and loc[3] + size <= min(hi, 0)):
                             f["strong"].add((ctx, sid, loc, size))
 
-    def prepare_flow(self):
+    def prepare_flow(self, full_opaque_provenance):
         f, r = self.facts, self.rows
         max_id = max(self.stmts)
         blocks = sorted(self.active)
-        endpoints = {b: (max_id + 2*i + 1, max_id + 2*i + 2) for i, b in enumerate(blocks)}
+        all_blocks = sorted(block for block, *_ in r["block"])
+        endpoints = {b: (max_id + 2*i + 1, max_id + 2*i + 2)
+                     for i, b in enumerate(all_blocks) if b in self.active}
         branches = defaultdict(set)
         for sid, _, target, _ in r["branch"]:
             block = self.stmts[sid][0]
@@ -496,13 +533,23 @@ class Inputs:
             f["flow"].add((caller, endpoints[block][1], callee, endpoints[entry][0]))
         for caller, _, callee, source, dest in self.return_links:
             f["flow"].add((callee, endpoints[source][1], caller, endpoints[dest][0]))
-        for index, (ctx, block, site, target_ctx, dest) in enumerate(self.opaques, start=max_id + 2*len(blocks) + 1):
+        next_point = defaultdict(lambda: max_id + 2 * len(all_blocks) + 1)
+        for ctx, block, site, target_ctx, dest in sorted(self.opaques):
             if site in self.heaps and self.allocators.get(site) != "realloc":
                 f["flow"].add((ctx, endpoints[block][1], target_ctx, endpoints[dest][0]))
             else:
+                index = next_point[ctx]
+                next_point[ctx] += 1
                 f["flow"].add((ctx, endpoints[block][1], ctx, index))
                 f["flow"].add((ctx, index, target_ctx, endpoints[dest][0]))
-                f["havoc"].add((ctx, index, site, "heap" if site in self.heaps else "mutable"))
+                scope = "heap" if site in self.heaps else "mutable"
+                # Every opaque effect produces the same unknown value for a query.
+                origin = (ctx, site) if full_opaque_provenance else (0, 0)
+                f["havoc"].add((ctx, index, scope, *origin))
+
+        events = {row[:2] for name in ("root", "havoc", "strong") for row in f[name]}
+        events.update((row[0], row[3]) for name in ("load_at", "store_at") for row in f[name])
+        f["flow"] = _compact_memory_flow(f["flow"], events)
 
         # Match callee stack arguments to their physical slots in the calling frame.
         sp_offsets = defaultdict(set)
@@ -606,11 +653,11 @@ class Inputs:
                 if -LIMIT < displacement < LIMIT:
                     f["displacement"].add((n, displacement))
 
-    def prepare(self):
+    def prepare(self, *, full_opaque_provenance=False):
         try:
             self.prepare_accesses()
             self.prepare_values()
-            self.prepare_flow()
+            self.prepare_flow(full_opaque_provenance)
             self.prepare_image()
             return self.facts
         finally:
@@ -628,9 +675,28 @@ def _write_facts(path, rows):
             stream.write("\t".join(cell(value) for value in row) + "\n")
 
 
+def _reuse_plan(cache, contexts, facts):
+    # A component owns every frame, register definition and flow point it can read.
+    edges = {(row[0], row[2]) for name in ("flow", "read_def", "partial") for row in facts[name]
+             if row[0] != row[2]}
+    edges.update((source[2], target[2]) for source, target in facts["alias"])
+    for name, column in (("seed", 2), ("def_seed", 2), ("access_seed", 3), ("strong", 2)):
+        edges.update((row[0], row[column][2]) for row in facts[name]
+                     if row[column][0] == "stack" and row[0] != row[column][2])
+    groups = components(contexts, edges)
+
+    def by_context(row):
+        return groups[row[0]]
+
+    scopes = {name: by_context for name in INPUTS if name not in SHARED_INPUTS}
+    scopes["alias"] = lambda row: groups[row[0][2]]
+    return cache.plan(facts, INPUTS, groups, scopes)
+
+
 def run_m6(binary: str | Path, output: str | Path, *, m3_path: str | Path | None = None,
            m4_path: str | Path | None = None, m5_path: str | Path | None = None,
-           mapped_base: int | None = None, souffle: str = "souffle") -> dict:
+           mapped_base: int | None = None, souffle: str = "souffle",
+           full_opaque_provenance: bool = False, round_cache=None) -> dict:
     """Run points-to analysis on the current call graph and publish M6 relations."""
     from bpa.memory import run_m4
     from bpa.pipeline import run_m3
@@ -664,19 +730,27 @@ def run_m6(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
         run_m5(binary, output, m3_path=m3, souffle=executable)
     m4 = StageFacts(Path(m4_path or output / "m4"), "m4", m3_hash, info.sha256)
     m5 = StageFacts(Path(m5_path or output / "m5"), "m5", m3_hash, info.sha256)
-    facts = Inputs(raw.rows, info, m4, m5, metadata["m2/functions.json"]["functions"]).prepare()
+    inputs = Inputs(raw.rows, info, m4, m5, metadata["m2/functions.json"]["functions"])
+    facts = inputs.prepare(full_opaque_provenance=full_opaque_provenance)
+    plan = _reuse_plan(round_cache, inputs.contexts, facts) if round_cache is not None else None
+    del inputs, raw
     dest = output / "m6"
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".m6-", dir=dest) as scratch:
         work = Path(scratch)
         published = work / "facts"
         published.mkdir()
-        for name in INPUTS:
-            _write_facts(work / f"{name}.facts", facts[name])
-        proc = subprocess.run([executable, "-j", "1", "-I", str(RULES.parent), "-F", str(work),
-                               "-D", str(published), str(RULES)], text=True, capture_output=True)
-        if proc.returncode:
-            raise ValueError(f"M6 Souffle failed: {proc.stderr or proc.stdout}")
+        if plan is None or plan.has_pending:
+            for name in INPUTS:
+                rows = facts.pop(name, ())
+                selected = plan.pending_rows(name, rows) if plan else rows
+                _write_facts(work / f"{name}.facts", selected)
+            proc = subprocess.run([executable, "-j", "1", "-I", str(RULES.parent), "-F", str(work),
+                                   "-D", str(published), str(RULES)], text=True, capture_output=True)
+            if proc.returncode:
+                raise ValueError(f"M6 Souffle failed: {proc.stderr or proc.stdout}")
+        if plan:
+            plan.restore(published, COLUMNS)
         hashes, counts = {}, {}
         for name in COLUMNS:
             path = published / f"{name}.facts"
@@ -694,8 +768,12 @@ def run_m6(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
         result = dict(stage="M6", schema="bpa.m6.v1", address_space="elf-va", arch=info.arch,
                       binary_sha256=info.sha256, m3_manifest_sha256=m3_hash, m4_manifest_sha256=m4.digest,
                       m5_manifest_sha256=m5.digest, context_depth=1, offset_abstraction="0-base",
+                      opaque_provenance="full" if full_opaque_provenance else "compact",
                       offset_origin={"stack": "frame-entry-sp", "global": "block-start", "heap": "allocation-start"},
                       facts_dir=generation, columns={name: fields.split() for name, fields in COLUMNS.items()},
                       files=hashes, counts=counts)
         write_json(dest / "manifest.json", result, binary=binary)
+        if plan:
+            plan.publish(dest / generation)
+            result["round_reuse"] = plan.stats
     return result

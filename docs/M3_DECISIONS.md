@@ -50,18 +50,18 @@ M3 的具体字段和关系设计需要表达上述区别；本次只确定语�
 
 选择 ELF VA 本身不会改变分析精度。流敏感分析仍需要语句位置、执行顺序、定义与使用关系，以及不同程序位置的内存状态。
 
-### 与 BPA-X、BPA-XP 的对应关系
+### 与参考实现的对应关系
 
 - BPA-X 的 CFG、机器指令和 VEX 事实主要直接使用 angr/CLE 的 mapped VA；部分辅助脚本通过 `readelf` 获取 ELF VA，不能据此认为其所有事实都统一使用同一种地址。
-- BPA-XP 使用 RVA 标识主程序位置，与本项目的 ELF VA 约定不同。
+- 此前独立的 BPA-XP 实验仓库使用 RVA 标识主程序位置。本仓库的 bpa-xp 产物采用 ELF VA。
 - 与 BPA-X 对比时，先将已确认的主程序地址转换到相同坐标，再比较。普通非 PIE 程序中 ELF VA 与 mapped VA 通常相同，不能仅据此推断重定位场景也不存在差异。
 - 原始常量和内存值的比较需要结合其语义，不能将所有数字批量加减加载偏移。
 
 相关实现和参考：
 
 - 本项目：[M1 加载与地址转换](../src/bpa/loader/elf.py)、[基址信息](../src/bpa/model/binary.py)、[M2 地址处理](../src/bpa/cfg/builder.py)。
-- BPA-X：`/home/qc/Desktop/rebuild/bpa_x/vex_fact_gen/gen_facts.py`、`vex_fact_gen/utils/utils.py`。
-- BPA-XP：`/home/qc/Desktop/rebuild/bpa-xp/docs/m1.md`。
+- BPA-X 源码中的 `vex_fact_gen/gen_facts.py` 和 `vex_fact_gen/utils/utils.py`。
+- 此前 BPA-XP 实验仓库中的 `docs/m1.md`。
 
 ## 2. 运算表示：保留原始语义并派生 Datalog 关系
 

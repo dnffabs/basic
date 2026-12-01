@@ -1,8 +1,10 @@
 # M5 调研：寄存器定义、调用点上下文与 BinPointer
 
+本文记录实现前的技术调研和备选方案。最终实现采用完整寄存器传播加部分更新定义，实际关系和命令见 [M5 产物文档](M5.md)。
+
 ## BPA-X 的子寄存器行为
 
-在 BPA-X 提交 `0fb0a51` 上，用默认 VEX 提升和 BPA-X facts 提取器验证了以下指令。`Get` 和 `Put` 按 guest-state 偏移查询寄存器名，查询时省略位宽，再按白名单筛选。`set_loc_vex` 记录写入位宽，但到达定义的覆盖规则按 `loc` 匹配。[寄存器白名单](/home/qc/Desktop/rebuild/bpa_x/vex_fact_gen/instr.py:53) · [按偏移取名](/home/qc/Desktop/rebuild/bpa_x/vex_fact_gen/instr.py:120) · [Get](/home/qc/Desktop/rebuild/bpa_x/vex_fact_gen/instr.py:221) · [Put](/home/qc/Desktop/rebuild/bpa_x/vex_fact_gen/instr.py:307) · [到达定义规则](/home/qc/Desktop/rebuild/bpa_x/logic/souffle/fixed-point/reaching_def.dl:24)
+在 BPA-X 提交 `0fb0a51` 上，用默认 VEX 提升和 BPA-X facts 提取器验证了以下指令。`Get` 和 `Put` 按 guest-state 偏移查询寄存器名，查询时省略位宽，再按白名单筛选。`set_loc_vex` 记录写入位宽，但到达定义的覆盖规则按 `loc` 匹配。寄存器白名单（`vex_fact_gen/instr.py:53`） · 按偏移取名（`vex_fact_gen/instr.py:120`） · Get（`vex_fact_gen/instr.py:221`） · Put（`vex_fact_gen/instr.py:307`） · 到达定义规则（`logic/souffle/fixed-point/reaching_def.dl:24`）
 
 | 指令 | 默认 VEX 与 BPA-X 提取结果 |
 | --- | --- |
@@ -13,8 +15,8 @@
 ## M5 的建议接口
 
 - **按寄存器访问范围连接定义和读取。** 使用 M3 原始 facts 中的 guest-state 偏移、位宽和语句顺序。每次写入只覆盖它写到的位段。整寄存器读取可同时依赖多个定义，例如 `al` 写入提供低 8 位，原 `rax` 定义仍提供高 56 位。到达定义关系可记录读取表达式、来源定义、重叠位段和调用点上下文。指针值能否由这些位段恢复留给 M6。[M3 facts](../src/bpa/vex/facts.py#L18-L26) · [M3 寄存器语义](M3.md#4-关系与语义)
-- **分支汇合时保留多条来源。** M6 可以直接消费每次读取的到达定义，显式 `φ` 可作为按需导出的表示。BinPointer 的论文以显式 `φ` 表示汇合，图 4 的 `Phi` 规则合并输入寄存器的值集。BPA-X 论文也描述了 `φ`，而核对的代码直接把读取连到块内前序定义或块入口到达定义，显式 `φ` 规则处于注释状态。[BinPointer §5.2，图 3–4](https://www.cse.psu.edu/~gxt29/papers/BinPointerCC22.pdf#page=5) · [BPA-X §IV.C](https://www.cse.psu.edu/~gxt29/papers/NDSS_BAR_BPAX_26.pdf#page=5) · [BPA-X 读取规则](/home/qc/Desktop/rebuild/bpa_x/logic/souffle/fixed-point/get_locs_ssa.dl:2)
-- **为已知调用边提供一层寄存器调用点上下文。** 用最近的调用点区分被调函数中的寄存器来源，把参数寄存器连到对应的调用点，把返回寄存器连到同一调用关系记录的调用方续点。仅给入口参数记录调用点会丢失返回值的区分。若同一个内层调用点在多个外层上下文中执行，内层上下文仍会合并。BPA-X 按调用点建立的栈实参与形参块连接是局部处理，寄存器到达定义关系本身没有调用点维度。BinPointer §4 则明确将其跨过程分析描述为上下文不敏感。[BPA-X 栈参数连接](/home/qc/Desktop/rebuild/bpa_x/logic/souffle/fixed-point/sblk_arg_pass_conn.dl:74) · [BPA-X 寄存器到达定义](/home/qc/Desktop/rebuild/bpa_x/logic/souffle/fixed-point/reaching_def.dl:2) · [BinPointer §4](https://www.cse.psu.edu/~gxt29/papers/BinPointerCC22.pdf#page=4)
+- **分支汇合时保留多条来源。** M6 可以直接消费每次读取的到达定义，显式 `φ` 可作为按需导出的表示。BinPointer 的论文以显式 `φ` 表示汇合，图 4 的 `Phi` 规则合并输入寄存器的值集。BPA-X 论文也描述了 `φ`，而核对的代码直接把读取连到块内前序定义或块入口到达定义，显式 `φ` 规则处于注释状态。[BinPointer §5.2，图 3–4](https://www.cse.psu.edu/~gxt29/papers/BinPointerCC22.pdf#page=5) · [BPA-X §IV.C](https://www.ndss-symposium.org/wp-content/uploads/bar2026-64.pdf#page=5) · BPA-X 读取规则（`logic/souffle/fixed-point/get_locs_ssa.dl:2`）
+- **为已知调用边提供一层寄存器调用点上下文。** 用最近的调用点区分被调函数中的寄存器来源，把参数寄存器连到对应的调用点，把返回寄存器连到同一调用关系记录的调用方续点。仅给入口参数记录调用点会丢失返回值的区分。若同一个内层调用点在多个外层上下文中执行，内层上下文仍会合并。BPA-X 按调用点建立的栈实参与形参块连接是局部处理，寄存器到达定义关系本身没有调用点维度。BinPointer §4 则明确将其跨过程分析描述为上下文不敏感。BPA-X 栈参数连接（`logic/souffle/fixed-point/sblk_arg_pass_conn.dl:74`） · BPA-X 寄存器到达定义（`logic/souffle/fixed-point/reaching_def.dl:2`） · [BinPointer §4](https://www.cse.psu.edu/~gxt29/papers/BinPointerCC22.pdf#page=4)
 
 ## BinPointer 对 M6 和 M7 的启发
 

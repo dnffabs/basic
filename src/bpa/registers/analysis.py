@@ -12,6 +12,7 @@ import archinfo
 
 from bpa.artifacts import write_json
 from bpa.model import BinaryInfo
+from bpa.round_reuse import components
 from bpa.vex import read_facts
 
 
@@ -31,6 +32,9 @@ COLUMNS = {
     "opaque_tail_return": "tail_context block tail_site caller_context continuation",
 }
 PYTHON_OUTPUTS = ("register_bank", "context", "register_def", "register_read")
+SOLVER_INPUTS = ("root", "entry_def", "local_edge", "internal_call", "internal_tail", "continuation", "return_block",
+                 "opaque_call", "opaque_tail", "clobber", "last_write", "local_use", "entry_use", "register_read",
+                 "partial_definition")
 GPRS = {
     "X86": "eax ebx ecx edx esi edi ebp esp",
     "AMD64": "rax rbx rcx rdx rsi rdi rbp rsp r8 r9 r10 r11 r12 r13 r14 r15",
@@ -129,7 +133,8 @@ def _roots(blocks, entry, owners, local_edges, targets, continuations):
     return roots
 
 
-def _control_flow(rows, info, extra_targets, tail_targets, opaque_sites, added_continuations, bank, facts):
+def _control_flow(rows, info, extra_targets, tail_targets, opaque_sites, added_continuations, bank, facts,
+                  context_ids):
     blocks = {row[0] for row in rows["block"]}
     plts = {stub.elf_address for stub in info.plt}
     internal_blocks = blocks - plts
@@ -193,22 +198,26 @@ def _control_flow(rows, info, extra_targets, tail_targets, opaque_sites, added_c
     first_id = 1 + max(row[0] for name in ("statement", "expression") for row in rows[name])
     block_order = {block: i for i, block in enumerate(sorted(blocks))}
     call_order = {site: i for i, site in enumerate((*sorted(calls), *sorted(jumps)))}
-    for ctx, block in enumerate(sorted(roots), start=1):
-        facts["context"].append((ctx, block, 0, "root"))
+    def context(entry, site, kind):
+        key = (entry, site, kind)
+        ctx = context_ids.setdefault(key, len(context_ids) + 1)
+        facts["context"].append((ctx, *key))
+        return ctx
+
+    for block in sorted(roots):
+        ctx = context(block, 0, "root")
         facts["root"].append((ctx, block))
         for index, (reg, bits, _) in enumerate(bank):
             definition = first_id + block_order[block] * len(bank) + index
             facts["entry_def"].append((ctx, block, reg, definition))
             facts["register_def"].append((definition, block, 0, reg, 0, bits, 0, "entry", 0))
 
-    for ctx, (block, site, target) in enumerate(internal, start=len(roots) + 1):
-        facts["context"].append((ctx, target, site, "call"))
+    for block, site, target in internal:
+        ctx = context(target, site, "call")
         facts["internal_call"].append((block, site, target, ctx))
-    ctx = len(roots) + len(internal)
     for site, targets in sorted(tails.items()):
         for target in sorted(targets & internal_blocks):
-            ctx += 1
-            facts["context"].append((ctx, target, site, "tail"))
+            ctx = context(target, site, "tail")
             facts["internal_tail"].append((jumps[site][0], site, target, ctx))
     volatile = set(OPAQUE_REGS[info.arch].split())
     for block, site, *_ in (*facts["opaque_call"], *facts["opaque_tail"]):
@@ -219,9 +228,35 @@ def _control_flow(rows, info, extra_targets, tail_targets, opaque_sites, added_c
                 facts["register_def"].append((definition, block, 0, reg, 0, bits, 0, "clobber", site))
 
 
+def _reuse_plan(cache, rows, facts):
+    # All possible transfers that can link reaching definitions belong to one component.
+    site_blocks = {site: block for block, site, *_ in rows["control_transfer"]}
+    edges = list(facts["local_edge"])
+    for relation in ("internal_call", "internal_tail"):
+        edges.extend((block, entry) for block, _, entry, _ in facts[relation])
+    edges.extend((site_blocks[site], dest) for site, dest in facts["continuation"])
+    block_groups = components((block for block, *_ in rows["block"]), edges)
+    context_groups = {ctx: block_groups[entry] for ctx, entry, *_ in facts["context"]}
+
+    def by_block(row):
+        return block_groups[row[0]]
+
+    def by_context(row):
+        return context_groups[row[0]]
+
+    def by_site(row):
+        return block_groups[site_blocks[row[0]]]
+
+    scopes = {name: by_block for name in ("local_edge", "internal_call", "internal_tail", "return_block",
+                                        "opaque_call", "opaque_tail", "last_write", "local_use", "entry_use")}
+    scopes.update(root=by_context, entry_def=by_context, continuation=by_site, clobber=by_site)
+    return cache.plan(facts, SOLVER_INPUTS, context_groups, scopes)
+
+
 def run_m5(binary: str | Path, output: str | Path, *, m3_path: str | Path | None = None,
            mapped_base: int | None = None, souffle: str = "souffle", additional_call_targets=(),
-           additional_tail_targets=(), opaque_sites=(), additional_continuations=()) -> dict:
+           additional_tail_targets=(), opaque_sites=(), additional_continuations=(),
+           context_ids=None, round_cache=None) -> dict:
     """Run register analysis. Extra edges are (instruction, target) ELF VAs."""
     from bpa.pipeline import run_m3
 
@@ -254,23 +289,28 @@ def run_m5(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
     tail_targets = sorted(set(additional_tail_targets))
     opaque_sites = set(opaque_sites)
     added_continuations = sorted(set(additional_continuations))
-    _control_flow(raw.rows, info, extra_targets, tail_targets, opaque_sites, added_continuations, bank, facts)
+    _control_flow(raw.rows, info, extra_targets, tail_targets, opaque_sites, added_continuations, bank, facts,
+                  {} if context_ids is None else context_ids)
+    plan = _reuse_plan(round_cache, raw.rows, facts) if round_cache is not None else None
+    del raw
     dest = output / "m5"
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".m5-", dir=dest) as scratch:
         work = Path(scratch)
         published = work / "facts"
         published.mkdir()
-        for name in ("root", "entry_def", "local_edge", "internal_call", "internal_tail", "continuation", "return_block",
-                     "opaque_call", "opaque_tail", "clobber", "last_write", "local_use", "entry_use", "register_read",
-                     "partial_definition"):
-            _write_rows(work / f"{name}.facts", facts[name])
         for name in PYTHON_OUTPUTS:
             _write_rows(published / f"{name}.facts", facts[name])
-        proc = subprocess.run([executable, "-j", "1", "-F", str(work), "-D", str(published), str(RULES)],
-                              text=True, capture_output=True)
-        if proc.returncode:
-            raise ValueError(f"M5 Souffle failed: {proc.stderr or proc.stdout}")
+        if plan is None or plan.has_pending:
+            for name in SOLVER_INPUTS:
+                selected = plan.pending_rows(name, facts[name]) if plan else facts[name]
+                _write_rows(work / f"{name}.facts", selected)
+            proc = subprocess.run([executable, "-j", "1", "-F", str(work), "-D", str(published), str(RULES)],
+                                  text=True, capture_output=True)
+            if proc.returncode:
+                raise ValueError(f"M5 Souffle failed: {proc.stderr or proc.stdout}")
+        if plan:
+            plan.restore(published, COLUMNS.keys() - set(PYTHON_OUTPUTS))
         hashes, counts = {}, {}
         for name in COLUMNS:
             path = published / f"{name}.facts"
@@ -294,4 +334,7 @@ def run_m5(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
                       facts_dir=generation, columns={name: fields.split() for name, fields in COLUMNS.items()},
                       files=hashes, counts=counts)
         write_json(dest / "manifest.json", result, binary=binary)
+        if plan:
+            plan.publish(dest / generation)
+            result["round_reuse"] = plan.stats
     return result
