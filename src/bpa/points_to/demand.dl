@@ -1,0 +1,29 @@
+// The call targets and their dependencies share the value solver's fixed point.
+.decl demand_root(ctx: unsigned, expr: unsigned)
+.input demand_root
+.decl demand_expr(ctx: unsigned, expr: unsigned)
+.decl demand_def(ctx: unsigned, def: unsigned)
+.decl demand_store(ctx: unsigned, kind: symbol, access: unsigned)
+
+demand_expr(c, e) :- indirect_operand(c, _, e).
+demand_expr(c, e) :- demand_root(c, e).
+demand_expr(c, s) :- demand_expr(c, e), copy(c, e, s).
+demand_expr(c, s) :- demand_expr(c, e), cast(c, e, s, _, _, _).
+demand_expr(c, x) :- demand_expr(c, e), select_value(c, e, g, a, b), (x = g; x = a; x = b).
+demand_expr(c, x) :- demand_expr(c, e), arithmetic(c, e, _, a, b), (x = a; x = b).
+demand_expr(c, x) :- demand_expr(c, e), comparison(c, e, _, a, b), (x = a; x = b).
+
+demand_def(o, d) :- demand_expr(c, e), read_def(c, e, o, d, _, _).
+demand_expr(c, e) :- demand_def(c, d), def_rhs(c, d, e).
+demand_def(o, previous) :- demand_def(c, d), partial(c, d, o, previous, _, _, _).
+demand_expr(c, e) :- demand_def(c, d), partial(c, d, _, _, e, _, _).
+
+demand_expr(c, addr) :- demand_expr(c, a), load_at(c, k, a, _, addr, _, _, _), !seeded(c, k, a).
+demand_expr(c, guard) :- demand_expr(c, a), load_at(c, _, a, _, _, _, _, guard), guard != 0.
+demand_expr(c, alternate) :- demand_expr(c, a), guarded_result(c, a, _, alternate, _, _, _).
+
+// A write can supply a source only on a flow edge whose destination needs memory.
+demand_store(c, k, a) :- store_at(c, k, a, p, _, _, _, _, _), flow(c, p, d, r), need(d, r, _).
+demand_expr(c, addr) :- demand_store(c, k, a), store_at(c, k, a, _, addr, _, _, _, _), !seeded(c, k, a).
+demand_expr(c, guard) :- demand_store(c, k, a), store_at(c, k, a, _, _, _, _, _, guard), guard != 0.
+demand_expr(o, rhs) :- observed(_, _, _, _, o, kind, access, 1), store_at(o, kind, access, _, _, rhs, _, _, _).

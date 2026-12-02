@@ -54,12 +54,48 @@ class CallResolutionTests(unittest.TestCase):
         dispatch_site, = {e["site"] for e in dispatch}
         info = next(site for site in sites if site["site"] == dispatch_site)
         self.assertEqual(set(info["targets"]), {symbols["left"], symbols["right"]})
+        self.compare_demand(binary)
+
+    def compare_demand(self, binary):
+        full_output, demand_output = self.root / "analysis", self.root / "demand"
+        full = json.loads((full_output / "m7/manifest.json").read_text())
+        demand = run_m7(binary, demand_output, m3_path=full_output / "m3", m4_path=full_output / "m4",
+                        demand_driven=True)
+        self.assertEqual(demand["analysis_scope"], "call-targets")
+        for name in ("call_graph.json", "indirect_calls.json", "iterations.json"):
+            self.assertEqual(demand["files"][name], full["files"][name], name)
+        return (full_output / "m7" / full["results_dir"], demand_output / "m7" / demand["results_dir"])
 
     def test_pie_callbacks_x64(self):
         self.assert_callbacks()
 
     def test_pie_callbacks_x86(self):
         self.assert_callbacks("-m32")
+
+    def test_demand_prunes_reads_unrelated_to_the_call_target(self):
+        source = self.root / "unrelated_reads.c"
+        source.write_text("""
+        static int target(void) { return 7; }
+        static int (*volatile callback)(void);
+        static volatile int data[] = {1, 2, 3, 4};
+        int main(void) {
+            callback = target;
+            int sum = data[0] + data[1] + data[2] + data[3];
+            return callback() + sum;
+        }
+        """)
+        binary, _, sites, symbols = self.analyze(source, "-O0", "-fPIE", "-pie")
+        self.assertEqual(subprocess.run([binary]).returncode, 17)
+        self.assertTrue(any(site["targets"] == [symbols["target"]] for site in sites))
+        full, demand = self.compare_demand(binary)
+
+        def loads(directory):
+            manifest = json.loads((directory / "m6/manifest.json").read_text())
+            facts = directory / "m6" / manifest["facts_dir"] / "access_target.facts"
+            return {tuple(row[:3]) for line in facts.read_text().splitlines()
+                    if (row := line.split("\t"))[1] == "load"}
+
+        self.assertTrue(loads(demand) < loads(full))
 
     def test_round_reuse_matches_full_recomputation(self):
         source = self.root / "with_independent_function.c"
@@ -103,6 +139,7 @@ class CallResolutionTests(unittest.TestCase):
         self.assertEqual(final_call["targets"], [symbols["tail_result"]])
         self.assertTrue(any(row["continuation"] == symbols["after_tail"]
                             and row["return_block"] == symbols["make_result"] for row in graph["return_links"]))
+        self.compare_demand(binary)
 
 
 if __name__ == "__main__":

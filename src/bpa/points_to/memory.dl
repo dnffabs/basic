@@ -1,9 +1,9 @@
 .decl load_enabled(ctx: unsigned, kind: symbol, access: unsigned)
 .decl store_enabled(ctx: unsigned, kind: symbol, access: unsigned)
-load_enabled(c, k, a) :- load_at(c, k, a, _, _, _, _, 0).
-load_enabled(c, k, a) :- load_at(c, k, a, _, _, _, _, g), truth(c, g, 1).
-store_enabled(c, k, a) :- store_at(c, k, a, _, _, _, _, _, 0).
-store_enabled(c, k, a) :- store_at(c, k, a, _, _, _, _, _, g), truth(c, g, 1).
+load_enabled(c, k, a) :- NEED_EXPR(c, a) load_at(c, k, a, _, _, _, _, 0).
+load_enabled(c, k, a) :- NEED_EXPR(c, a) load_at(c, k, a, _, _, _, _, g), truth(c, g, 1).
+store_enabled(c, k, a) :- NEED_STORE(c, k, a) store_at(c, k, a, _, _, _, _, _, 0).
+store_enabled(c, k, a) :- NEED_STORE(c, k, a) store_at(c, k, a, _, _, _, _, _, g), truth(c, g, 1).
 
 .decl access_address(ctx: unsigned, kind: symbol, access: unsigned, expr: unsigned, bytes: unsigned)
 access_address(c, k, a, e, n) :- load_at(c, k, a, _, e, n, _, _), load_enabled(c, k, a).
@@ -102,15 +102,15 @@ value(c, e, v) :- loaded(c, "load", e, v).
 value(c, s, v) :- guarded_result(c, s, _, _, _, _, 0), loaded(c, "guarded_load", s, v).
 value(c, s, w) :- guarded_result(c, s, _, _, n, sg, 1), loaded(c, "guarded_load", s, v), cast_value(v, 0, n, sg, w).
 value(c, s, ["unknown", 0, 0, 0, 0]) :- guarded_result(c, s, _, _, _, _, 2), loaded(c, "guarded_load", s, _).
-value(c, s, v) :- guarded_result(c, s, g, a, _, _, _), truth(c, g, 0), value(c, a, v).
+value(c, s, v) :- NEED_EXPR(c, s) guarded_result(c, s, g, a, _, _, _), truth(c, g, 0), value(c, a, v).
 cast_shape(0, n, sg) :- guarded_result(_, _, _, _, n, sg, 1).
 used_cast(v, 0, n, sg) :- guarded_result(c, s, _, _, n, sg, 1), loaded(c, "guarded_load", s, v).
 
 .decl expression(ctx: unsigned, expr: unsigned)
 .input expression
 .decl expr_value(ctx: unsigned, expr: unsigned, kind: symbol, base: unsigned, frame: unsigned, offset: number, exact: unsigned)
-expr_value(c, e, k, b, f, o, x) :- expression(c, e), value(c, e, [k, b, f, o, x]).
-expr_value(c, e, "unknown", 0, 0, 0, 0) :- expression(c, e), !value(c, e, _).
+expr_value(c, e, k, b, f, o, x) :- NEED_EXPR(c, e) expression(c, e), value(c, e, [k, b, f, o, x]).
+expr_value(c, e, "unknown", 0, 0, 0, 0) :- NEED_EXPR(c, e) expression(c, e), !value(c, e, _).
 .decl access_target(ctx: unsigned, kind: symbol, access: unsigned, block_kind: symbol, block: unsigned, frame: unsigned, offset: number, exact: unsigned, bits: unsigned)
 access_target(c, k, a, t, b, f, o, x, n * 8u) :- target(c, k, a, [t, b, f, o, x], n).
 .decl call_operand_value(ctx: unsigned, site: unsigned, expr: unsigned, kind: symbol, target: unsigned)

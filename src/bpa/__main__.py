@@ -22,6 +22,7 @@ def main() -> int:
     parser.add_argument("--full-opaque-provenance", action="store_true",
                         help="M6: record the context and call site of each unknown memory effect")
     parser.add_argument("--no-round-reuse", action="store_true", help="M7: recompute all components each round")
+    parser.add_argument("--demand-driven", action="store_true", help="M7: solve values needed to resolve calls")
     parser.add_argument("--souffle", default="souffle", help="M4–M7: Souffle executable")
     parser.add_argument("--mapped-base", type=lambda value: int(value, 0),
                         help="Override the mapped base for a position-independent ELF")
@@ -42,6 +43,8 @@ def main() -> int:
         parser.error("--full-opaque-provenance requires --stage m6")
     if args.no_round_reuse and args.stage != "m7":
         parser.error("--no-round-reuse requires --stage m7")
+    if args.demand_driven and args.stage != "m7":
+        parser.error("--demand-driven requires --stage m7")
     if args.stage in ("m4", "m5", "m6", "m7") and args.m1 is not None:
         parser.error("For M4–M7 use --m3 to reuse upstream artifacts")
     try:
@@ -50,7 +53,7 @@ def main() -> int:
 
             result = run_m7(args.binary, args.output, m3_path=args.m3, m4_path=args.m4,
                             mapped_base=args.mapped_base, souffle=args.souffle,
-                            reuse_rounds=not args.no_round_reuse)
+                            reuse_rounds=not args.no_round_reuse, demand_driven=args.demand_driven)
             print(json.dumps(result, indent=2))
             return 0
         if args.stage == "m6":

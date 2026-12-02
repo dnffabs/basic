@@ -2,6 +2,16 @@
 .type Value = [kind: symbol, base: unsigned, frame: unsigned, offset: number, exact: unsigned]
 .type Query = [location: Value, bytes: unsigned, endian: symbol]
 
+#ifdef BPA_M6_DEMAND
+#define NEED_EXPR(c, e) demand_expr(c, e),
+#define NEED_DEF(c, d) demand_def(c, d),
+#define NEED_STORE(c, k, a) demand_store(c, k, a),
+#else
+#define NEED_EXPR(c, e)
+#define NEED_DEF(c, d)
+#define NEED_STORE(c, k, a)
+#endif
+
 .decl seed(ctx: unsigned, expr: unsigned, val: Value)
 .decl def_seed(ctx: unsigned, def: unsigned, val: Value)
 .decl def_rhs(ctx: unsigned, def: unsigned, expr: unsigned)
@@ -41,14 +51,14 @@
 .decl int_mask(bits: unsigned, mask: unsigned)
 .decl partial_bits(ctx: unsigned, def: unsigned, raw: unsigned)
 
-value(c, e, v) :- seed(c, e, v).
-definition(c, d, v) :- def_seed(c, d, v).
-definition(c, d, v) :- def_rhs(c, d, e), value(c, e, v).
-value(c, e, v) :- read_def(c, e, o, d, 0, n), pointer_size(n), definition(o, d, v).
-value(c, e, w) :- read_def(c, e, o, d, l, n), pointer_size(p), n < p,
+value(c, e, v) :- NEED_EXPR(c, e) seed(c, e, v).
+definition(c, d, v) :- NEED_DEF(c, d) def_seed(c, d, v).
+definition(c, d, v) :- NEED_DEF(c, d) def_rhs(c, d, e), value(c, e, v).
+value(c, e, v) :- NEED_EXPR(c, e) read_def(c, e, o, d, 0, n), pointer_size(n), definition(o, d, v).
+value(c, e, w) :- NEED_EXPR(c, e) read_def(c, e, o, d, l, n), pointer_size(p), n < p,
     definition(o, d, v), cast_value(v, l, n, 0, w).
-value(c, e, v) :- copy(c, e, s), value(c, s, v).
-value(c, e, w) :- cast(c, e, s, l, n, sign), value(c, s, v), cast_value(v, l, n, sign, w).
+value(c, e, v) :- NEED_EXPR(c, e) copy(c, e, s), value(c, s, v).
+value(c, e, w) :- NEED_EXPR(c, e) cast(c, e, s, l, n, sign), value(c, s, v), cast_value(v, l, n, sign, w).
 
 int_mask(n, (1u bshl n) - 1u) :- n = range(1u, 64u), n < 64u.
 int_mask(64, 18446744073709551615).
@@ -80,31 +90,31 @@ used_cast(v, l, n, s) :- cast(c, _, e, l, n, s), value(c, e, v).
 used_cast(v, l, n, 0) :- read_def(_, _, o, d, l, n), pointer_size(p), n < p, definition(o, d, v).
 
 partial_bits(c, d, (x band (all bxor (m bshl l))) bor ((y band m) bshl l)) :-
-    partial(c, d, o, previous, e, l, n), definition(o, previous, a), value(c, e, b),
+    NEED_DEF(c, d) partial(c, d, o, previous, e, l, n), definition(o, previous, a), value(c, e, b),
     known_bits(a, x), known_bits(b, y), int_mask(n, m), pointer_size(p), int_mask(p, all).
 definition(c, d, v) :- partial_bits(c, d, x), pointer_size(p), raw_value(x, p, v).
-definition(c, d, ["unknown", 0, 0, 0, 0]) :- partial(c, d, o, previous, e, _, _),
+definition(c, d, ["unknown", 0, 0, 0, 0]) :- NEED_DEF(c, d) partial(c, d, o, previous, e, _, _),
     definition(o, previous, a), value(c, e, _), !known_bits(a, _).
-definition(c, d, ["unknown", 0, 0, 0, 0]) :- partial(c, d, o, previous, e, _, _),
+definition(c, d, ["unknown", 0, 0, 0, 0]) :- NEED_DEF(c, d) partial(c, d, o, previous, e, _, _),
     definition(o, previous, _), value(c, e, b), !known_bits(b, _).
 
 truth(c, e, 0) :- value(c, e, ["integer", 0, 0, 0, 1]).
 truth(c, e, 1) :- value(c, e, ["integer", x, 0, 0, 1]), x != 0.
 truth(c, e, 1) :- value(c, e, [k, _, _, _, _]), k != "integer".
 truth(c, e, 0) :- value(c, e, ["unknown", 0, 0, 0, 0]).
-value(c, e, v) :- select_value(c, e, g, a, _), truth(c, g, 1), value(c, a, v).
-value(c, e, v) :- select_value(c, e, g, _, b), truth(c, g, 0), value(c, b, v).
-value(c, e, ["integer", eq, 0, 0, 1]) :- comparison(c, e, eq, a, b),
+value(c, e, v) :- NEED_EXPR(c, e) select_value(c, e, g, a, _), truth(c, g, 1), value(c, a, v).
+value(c, e, v) :- NEED_EXPR(c, e) select_value(c, e, g, _, b), truth(c, g, 0), value(c, b, v).
+value(c, e, ["integer", eq, 0, 0, 1]) :- NEED_EXPR(c, e) comparison(c, e, eq, a, b),
     value(c, a, u), value(c, b, v), known_bits(u, x), known_bits(v, x).
-value(c, e, ["integer", 1u - eq, 0, 0, 1]) :- comparison(c, e, eq, a, b),
+value(c, e, ["integer", 1u - eq, 0, 0, 1]) :- NEED_EXPR(c, e) comparison(c, e, eq, a, b),
     value(c, a, u), value(c, b, v), known_bits(u, x), known_bits(v, y), x != y.
-value(c, e, ["unknown", 0, 0, 0, 0]) :- comparison(c, e, _, a, b),
+value(c, e, ["unknown", 0, 0, 0, 0]) :- NEED_EXPR(c, e) comparison(c, e, _, a, b),
     value(c, a, u), value(c, b, v), (!known_bits(u, _); !known_bits(v, _)).
 
 .decl integer_arithmetic(ctx: unsigned, expr: unsigned, result: unsigned)
-integer_arithmetic(c, e, (x + y) band m) :- arithmetic(c, e, "add", a, b),
+integer_arithmetic(c, e, (x + y) band m) :- NEED_EXPR(c, e) arithmetic(c, e, "add", a, b),
     value(c, a, ["integer", x, 0, 0, 1]), value(c, b, ["integer", y, 0, 0, 1]), pointer_size(n), int_mask(n, m).
-integer_arithmetic(c, e, (x - y) band m) :- arithmetic(c, e, "sub", a, b),
+integer_arithmetic(c, e, (x - y) band m) :- NEED_EXPR(c, e) arithmetic(c, e, "sub", a, b),
     value(c, a, ["integer", x, 0, 0, 1]), value(c, b, ["integer", y, 0, 0, 1]), pointer_size(n), int_mask(n, m).
 value(c, e, v) :- integer_arithmetic(c, e, x), pointer_size(n), raw_value(x, n, v).
 
@@ -113,11 +123,11 @@ value(c, e, v) :- integer_arithmetic(c, e, x), pointer_size(n), raw_value(x, n, 
 .decl pointer_step(ctx: unsigned, expr: unsigned, val: Value, delta: number)
 .decl memory_kind(kind: symbol)
 memory_kind("global"). memory_kind("stack"). memory_kind("heap").
-pointer_step(c, e, p, d) :- arithmetic(c, e, "add", a, b), value(c, a, p),
+pointer_step(c, e, p, d) :- NEED_EXPR(c, e) arithmetic(c, e, "add", a, b), value(c, a, p),
     p = [k, _, _, _, _], memory_kind(k), value(c, b, ["integer", x, 0, 0, 1]), displacement(x, d).
-pointer_step(c, e, p, d) :- arithmetic(c, e, "add", a, b), value(c, b, p),
+pointer_step(c, e, p, d) :- NEED_EXPR(c, e) arithmetic(c, e, "add", a, b), value(c, b, p),
     p = [k, _, _, _, _], memory_kind(k), value(c, a, ["integer", x, 0, 0, 1]), displacement(x, d).
-pointer_step(c, e, p, -d) :- arithmetic(c, e, "sub", a, b), value(c, a, p),
+pointer_step(c, e, p, -d) :- NEED_EXPR(c, e) arithmetic(c, e, "sub", a, b), value(c, a, p),
     p = [k, _, _, _, _], memory_kind(k), value(c, b, ["integer", x, 0, 0, 1]), displacement(x, d).
 value(c, e, v) :- pointer_step(c, e, v, 0).
 value(c, e, [k, b, f, d, 1]) :- pointer_step(c, e, [k, b, f, 0, 1], d), limits(k, b, lo, hi), d >= lo, d < hi.
@@ -125,14 +135,14 @@ value(c, e, ["unknown", 0, 0, 0, 0]) :- pointer_step(c, e, [k, b, _, 0, 1], d), 
     (d < lo; d >= hi).
 value(c, e, [k, b, f, 0, 0]) :- pointer_step(c, e, [k, b, f, o, 1], d), o != 0, d != 0.
 value(c, e, [k, b, f, 0, 0]) :- pointer_step(c, e, [k, b, f, _, 0], _).
-value(c, e, [k, id, f, 0, 0]) :- arithmetic(c, e, _, a, b), value(c, a, [k, id, f, _, _]),
+value(c, e, [k, id, f, 0, 0]) :- NEED_EXPR(c, e) arithmetic(c, e, _, a, b), value(c, a, [k, id, f, _, _]),
     memory_kind(k), value(c, b, ["unknown", 0, 0, 0, 0]).
-value(c, e, [k, id, f, 0, 0]) :- arithmetic(c, e, "add", a, b), value(c, b, [k, id, f, _, _]),
+value(c, e, [k, id, f, 0, 0]) :- NEED_EXPR(c, e) arithmetic(c, e, "add", a, b), value(c, b, [k, id, f, _, _]),
     memory_kind(k), value(c, a, ["unknown", 0, 0, 0, 0]).
 
 .decl expression_kind(ctx: unsigned, expr: unsigned, kind: symbol)
 expression_kind(c, e, k) :- value(c, e, [k, _, _, _, _]).
-value(c, e, ["unknown", 0, 0, 0, 0]) :- arithmetic(c, e, op, a, b),
+value(c, e, ["unknown", 0, 0, 0, 0]) :- NEED_EXPR(c, e) arithmetic(c, e, op, a, b),
     expression_kind(c, a, k), expression_kind(c, b, j), !arithmetic_supported(op, k, j).
 .decl arithmetic_supported(op: symbol, left: symbol, right: symbol)
 arithmetic_supported("add", "integer", "integer").
@@ -144,4 +154,7 @@ arithmetic_supported("add", k, "unknown") :- memory_kind(k).
 arithmetic_supported("sub", k, "unknown") :- memory_kind(k).
 arithmetic_supported("add", "unknown", k) :- memory_kind(k).
 
-.include "memory.dl"
+#include "memory.dl"
+#ifdef BPA_M6_DEMAND
+#include "demand.dl"
+#endif

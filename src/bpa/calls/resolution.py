@@ -169,7 +169,7 @@ class CallGraph:
 
 def run_m7(binary: str | Path, output: str | Path, *, m3_path: str | Path | None = None,
            m4_path: str | Path | None = None, mapped_base: int | None = None, souffle: str = "souffle",
-           reuse_rounds: bool = True) -> dict:
+           reuse_rounds: bool = True, demand_driven: bool = False) -> dict:
     """Publish a fixed point of accepted call edges and the final M5/M6 evidence."""
     binary, output = Path(binary).resolve(), Path(output).resolve()
     if m3_path is None:
@@ -199,6 +199,7 @@ def run_m7(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
     m4 = Path(m4_path or output / "m4").resolve()
     m4_input = StageFacts(m4, "m4", m3_hash, binary_hash)
     graph = CallGraph(raw.rows, functions, binary_info)
+    demand_roots = graph.tail_operands.keys() if demand_driven else None
     del raw
     dest = output / "m7"
     dest.mkdir(parents=True, exist_ok=True)
@@ -216,7 +217,7 @@ def run_m7(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
                                additional_continuations=graph.additional_continuations(),
                                context_ids=context_ids, round_cache=m5_cache)
             m6_result = run_m6(binary, work, m3_path=m3, m4_path=m4, m5_path=work / "m5", souffle=souffle,
-                               round_cache=m6_cache)
+                               round_cache=m6_cache, demand_roots=demand_roots)
             if reuse_rounds:
                 reuse_log.append(dict(m5=m5_result["round_reuse"], m6=m6_result["round_reuse"]))
             if previous_work is not None:
@@ -258,6 +259,7 @@ def run_m7(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
                 counts[status] = sum(site["status"] == status for site in sites)
             result = dict(stage="M7", schema="bpa.m7.v1", address_space="elf-va", binary_sha256=binary_hash,
                           m3_manifest_sha256=m3_hash, m4_manifest_sha256=m4_input.digest, converged=True,
+                          analysis_scope=m6.meta["analysis_scope"],
                           iterations=len(iterations), results_dir=generation, files=hashes, counts=counts)
             if reuse_rounds:
                 result["round_reuse"] = reuse_log

@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections import defaultdict
+from collections.abc import Collection
 from functools import lru_cache
 import hashlib
 import json
@@ -675,7 +676,7 @@ def _write_facts(path, rows):
             stream.write("\t".join(cell(value) for value in row) + "\n")
 
 
-def _reuse_plan(cache, contexts, facts):
+def _reuse_plan(cache, contexts, facts, input_names):
     # A component owns every frame, register definition and flow point it can read.
     edges = {(row[0], row[2]) for name in ("flow", "read_def", "partial") for row in facts[name]
              if row[0] != row[2]}
@@ -688,16 +689,17 @@ def _reuse_plan(cache, contexts, facts):
     def by_context(row):
         return groups[row[0]]
 
-    scopes = {name: by_context for name in INPUTS if name not in SHARED_INPUTS}
+    scopes = {name: by_context for name in input_names if name not in SHARED_INPUTS}
     scopes["alias"] = lambda row: groups[row[0][2]]
-    return cache.plan(facts, INPUTS, groups, scopes)
+    return cache.plan(facts, input_names, groups, scopes)
 
 
 def run_m6(binary: str | Path, output: str | Path, *, m3_path: str | Path | None = None,
            m4_path: str | Path | None = None, m5_path: str | Path | None = None,
            mapped_base: int | None = None, souffle: str = "souffle",
-           full_opaque_provenance: bool = False, round_cache=None) -> dict:
-    """Run points-to analysis on the current call graph and publish M6 relations."""
+           full_opaque_provenance: bool = False, round_cache=None,
+           demand_roots: Collection[int] | None = None) -> dict:
+    """Solve all values, or call operands and the additional demand roots supplied by M7."""
     from bpa.memory import run_m4
     from bpa.pipeline import run_m3
     from bpa.registers import run_m5
@@ -732,7 +734,13 @@ def run_m6(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
     m5 = StageFacts(Path(m5_path or output / "m5"), "m5", m3_hash, info.sha256)
     inputs = Inputs(raw.rows, info, m4, m5, metadata["m2/functions.json"]["functions"])
     facts = inputs.prepare(full_opaque_provenance=full_opaque_provenance)
-    plan = _reuse_plan(round_cache, inputs.contexts, facts) if round_cache is not None else None
+    input_names = INPUTS
+    rule_options = []
+    if demand_roots is not None:
+        input_names = [*INPUTS, "demand_root"]
+        facts["demand_root"] = {row for row in facts["expression"] if row[1] in demand_roots}
+        rule_options.append("--macro=BPA_M6_DEMAND")
+    plan = _reuse_plan(round_cache, inputs.contexts, facts, input_names) if round_cache is not None else None
     del inputs, raw
     dest = output / "m6"
     dest.mkdir(parents=True, exist_ok=True)
@@ -741,12 +749,12 @@ def run_m6(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
         published = work / "facts"
         published.mkdir()
         if plan is None or plan.has_pending:
-            for name in INPUTS:
+            for name in input_names:
                 rows = facts.pop(name, ())
                 selected = plan.pending_rows(name, rows) if plan else rows
                 _write_facts(work / f"{name}.facts", selected)
             proc = subprocess.run([executable, "-j", "1", "-I", str(RULES.parent), "-F", str(work),
-                                   "-D", str(published), str(RULES)], text=True, capture_output=True)
+                                   "-D", str(published), *rule_options, str(RULES)], text=True, capture_output=True)
             if proc.returncode:
                 raise ValueError(f"M6 Souffle failed: {proc.stderr or proc.stdout}")
         if plan:
@@ -768,6 +776,7 @@ def run_m6(binary: str | Path, output: str | Path, *, m3_path: str | Path | None
         result = dict(stage="M6", schema="bpa.m6.v1", address_space="elf-va", arch=info.arch,
                       binary_sha256=info.sha256, m3_manifest_sha256=m3_hash, m4_manifest_sha256=m4.digest,
                       m5_manifest_sha256=m5.digest, context_depth=1, offset_abstraction="0-base",
+                      analysis_scope="call-targets" if demand_roots is not None else "all-expressions",
                       opaque_provenance="full" if full_opaque_provenance else "compact",
                       offset_origin={"stack": "frame-entry-sp", "global": "block-start", "heap": "allocation-start"},
                       facts_dir=generation, columns={name: fields.split() for name, fields in COLUMNS.items()},
