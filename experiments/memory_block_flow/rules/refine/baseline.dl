@@ -1,0 +1,12 @@
+
+// legal_icall_target is the facts read by fixed-point iteration
+.decl legal_icall_target(call_site: Addr, call_target: Addr)
+// .output legal_icall_target(filename="legal_icall_target.facts")
+
+// Baseline: No refinement on icall targets
+legal_icall_target(call_site, call_target) :-
+    (
+        jumps(call_site, "Call", "tmp_reg", _);
+        jumps(call_site, "TC_Call", "tmp_reg", _)
+    ),
+    addr_AT_func(_, call_target, _).

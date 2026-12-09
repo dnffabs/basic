@@ -1,0 +1,86 @@
+
+// Resolve indirect call targets from the value set of the tmp_reg used as the
+// branch destination. This covers both ordinary indirect calls and indirect
+// tail calls, because a TC_Call also transfers control to a callee function.
+icall_call_edge(call_site, call_target) :-
+    (
+        jumps(call_site, "Call", "tmp_reg", tmp_reg_local_id);
+        jumps(call_site, "TC_Call", "tmp_reg", tmp_reg_local_id)
+    ),
+    bb_addr_bound_instr(bb_start_addr, call_site),
+    tmp_reg_id = as(cat(to_string(bb_start_addr), cat("_", to_string(tmp_reg_local_id))), TmpReg),
+    vset_tmp_reg_of_AT_func(tmp_reg_id, call_target),
+    legal_icall_target(call_site, call_target). // refinement check
+
+// Return edges for ordinary indirect calls. inter_succ(call_site, to_addr)
+// means "the first instruction after the call in the same caller function".
+// This relation is intentionally limited to real Call sites; tail jumps do not
+// execute the instruction after the jump.
+icall_return_edge(ret_addr, to_addr) :-
+    inter_succ(call_site, to_addr),
+    jumps(call_site, "Call", _, _),
+    icall_call_edge(call_site, call_target),
+    addr_func(_, call_target, func_end), // func_end is exclusive
+    jumps(ret_addr, "Ret", _, _),
+    ret_addr >= call_target,
+    ret_addr < func_end.
+
+.decl tail_call_target(call_site: Addr, call_target: Addr)
+// Direct tail call: the original jump target is an immediate function start
+// and the filtered CFG still contains the tail-call edge.
+tail_call_target(call_site, call_target) :-
+    jumps(call_site, "TC_Call", "imm", dest_val),
+    call_target = as(dest_val, Addr),
+    edge(call_site, call_target),
+    addr_func(_, call_target, _).
+
+// Indirect tail call: reuse the indirect-call target analysis for TC_Call.
+tail_call_target(call_site, call_target) :-
+    jumps(call_site, "TC_Call", "tmp_reg", _),
+    icall_call_edge(call_site, call_target).
+
+.decl tail_call_callee_continuation(callee_func_addr: Addr, to_addr: Addr)
+// Base case:
+//   caller calls F normally, and F tail-calls callee_func_addr.
+// The tail-call callee should return to the instruction after caller's call,
+// not to any instruction after F's tail jump.
+tail_call_callee_continuation(callee_func_addr, to_addr) :-
+    tail_call_target(tail_call_site, callee_func_addr),
+    addr_func_instr(tail_caller_func_addr, tail_call_site),
+    inter_succ(caller_site, to_addr),
+    edge(caller_site, tail_caller_func_addr),
+    jumps(caller_site, "Call", _, _).
+   .plan 1:(4,2,1,3,5)
+   
+// Recursive case:
+//   F tail-calls G, and G tail-calls callee_func_addr.
+// Propagate F's inherited return continuation through the tail-call chain.
+tail_call_callee_continuation(callee_func_addr, to_addr) :-
+    tail_call_target(tail_call_site, callee_func_addr),
+    addr_func_instr(tail_caller_func_addr, tail_call_site),
+    tail_call_callee_continuation(tail_caller_func_addr, to_addr).
+   .plan 1:(3,2,1)
+
+.decl tail_callee_return_edge(ret_addr: Addr, to_addr: Addr)
+// Materialize the control-flow edge that should exist after reversing TCO:
+// a real Ret inside the final tail-call callee returns to the inherited
+// post-call instruction.
+tail_callee_return_edge(ret_addr, to_addr) :-
+    tail_call_callee_continuation(callee_func_addr, to_addr),
+    addr_func(_, callee_func_addr, func_end),
+    jumps(ret_addr, "Ret", _, _),
+    ret_addr >= callee_func_addr,
+    ret_addr < func_end.
+
+
+// Add discovered call/return edges into the recursive edge relation.
+edge(from_addr, to_addr) :-
+    icall_call_edge(from_addr, to_addr).
+edge(from_addr, to_addr) :-
+    icall_return_edge(from_addr, to_addr).
+edge(from_addr, to_addr) :-
+    tail_callee_return_edge(from_addr, to_addr).
+
+
+icall_target(call_site, call_target) :-
+    icall_call_edge(call_site, call_target).

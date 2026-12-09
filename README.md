@@ -65,6 +65,10 @@ PYTHONPATH=src uv run --locked python -m bpa \
 
 M6 支持通过 `--m3`、`--m4`、`--m5` 复用三个上游目录。M7 支持复用 M3 和 M4，并在各轮重算 M5 和 M6。[阶段依赖与产物导航](docs/STAGES.md)
 
+## 内存块流敏感实验
+
+独立实验以同一份 BPA-X facts 对照块级汇总和流敏感弱更新，提供小程序样例和运行命令。[实验说明](experiments/memory_block_flow/README.md)
+
 ## 阶段文档
 
 | 阶段 | 功能 |

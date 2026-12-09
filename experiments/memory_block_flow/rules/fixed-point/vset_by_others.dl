@@ -1,0 +1,23 @@
+
+// Case 1:
+// special for returns of allocation functions
+vset_loc_of_mem_block(loc, ssa_id, TYPE_HEAP_MEMB, mb_id) :-
+    alloc_return_loc_ssa_id(loc, ssa_id, mb_id).
+
+// vset_tmp_reg_of_mem_block(tmp_reg_id, "hblk", mb_id) :-
+//     eid_alloc_return(eid, mb_id), // TODO: 
+//     set_tmp_reg_vex(_, _, _, eid, tmp_reg_id).
+
+// Case 2:
+// from stack offset addressing
+vset_tmp_reg_of_mem_block(tmp_reg_id, TYPE_LOCAL_MEMB, mb_id) :-
+    tmp_reg_sblk_id(tmp_reg_id, mb_id).
+
+// Case 3:
+// local mem block propagated via argument passing
+vset_mem_block_of_AT_func(TYPE_LOCAL_MEMB, mb_id, addr) :-
+    sblk_arg_pass_conn(caller_mb_id, mb_id),
+    vset_mem_block_of_AT_func(TYPE_LOCAL_MEMB, caller_mb_id, addr).
+vset_mem_block_of_mem_block(TYPE_LOCAL_MEMB, mb_id, val_mb_type, val_mb_id) :-
+    sblk_arg_pass_conn(caller_mb_id, mb_id),
+    vset_mem_block_of_mem_block(TYPE_LOCAL_MEMB, caller_mb_id, val_mb_type, val_mb_id).

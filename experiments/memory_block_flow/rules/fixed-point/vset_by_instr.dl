@@ -1,0 +1,378 @@
+
+//------------------------------------------------------------------------------
+// POINTER-CAPABLE OPERATIONS
+//------------------------------------------------------------------------------
+// A memory-block address or a function address is only carried through an
+// operation that can produce a pointer: a copy, an ITE, pointer arithmetic
+// ("+" and "-", memory-block addresses only; see BINARY OPS), the
+// 32Uto64/64to32 casts, and loads and stores of exactly pointer width. Any
+// other operation yields an integer: a comparison, a shifted array index, a
+// multiplied stride, a byte loaded from a block that also holds pointers.
+// Because memory blocks are field-insensitive, letting such integers carry
+// pointers would pass each pointer on to everything computed from the block
+// that holds it, and could give nearly every global block the same pointer
+// set. The four helpers below are the only place where the value-set rules
+// read the binop, unop, load and store facts.
+
+#ifdef X86
+#define PTR_BITS 32
+#elif AMD64
+#define PTR_BITS 64
+#endif
+
+// Operand of a binary operation whose result may be a pointer when that
+// operand is one: either side of "+", the left side of "-". Shifts,
+// multiplications, divisions, bitwise operations and comparisons are taken to
+// yield no pointer, so a pointer aligned with "p & mask" is not followed.
+.decl opt_ptr_binop_arg(eid: Exp, arg_eid: Exp)
+opt_ptr_binop_arg(eid, arg_eid) :-
+    binop_dl_exp(eid, _, "+", arg_eid, _).
+opt_ptr_binop_arg(eid, arg_eid) :-
+    binop_dl_exp(eid, _, "+", _, arg_eid).
+opt_ptr_binop_arg(eid, arg_eid) :-
+    binop_dl_exp(eid, _, "-", arg_eid, _).
+
+// Unary operations that keep a pointer: only 32Uto64 and 64to32, the round
+// trip between the two register widths (a non-PIE AMD64 binary loads
+// addresses as 32-bit immediates). Casts to or from 1, 8 or 16 bits never do.
+.decl opt_ptr_unop(eid: Exp, src_eid: Exp)
+opt_ptr_unop(eid, src_eid) :-
+    unop_vex_exp(eid, op, src_eid),
+    (op = "32Uto64"; op = "64to32").
+
+// Loads and stores of exactly pointer width (PTR_BITS). An access of any other
+// width (1 or 2 bytes, 4 bytes on AMD64, 8 bytes on X86, a 16-byte SSE move)
+// is taken to carry no pointer.
+.decl opt_ptr_load(eid: Exp, addr_eid: Exp)
+opt_ptr_load(eid, addr_eid) :-
+    get_mem_vex_exp(eid, PTR_BITS, addr_eid).
+
+.decl opt_ptr_store(addr: Addr, val_eid: Exp, addr_eid: Exp)
+opt_ptr_store(addr, val_eid, addr_eid) :-
+    set_mem_vex(addr, _, PTR_BITS, val_eid, addr_eid).
+
+
+
+
+
+// ASSIGNMENTS
+
+.decl opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid: Exp, tmp_reg_id: TmpReg)
+opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id) :-
+    set_tmp_reg_vex(_, _, _, eid, tmp_reg_id).
+
+// ASSIGNMENT 1: tmp_reg = AT_func_addr
+vset_tmp_reg_of_AT_func(tmp_reg_id, addr) :-
+    addr_AT_func(_, addr, _),
+    imm_vex_exp(eid, _, addr),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// ASSIGNMENT 2: tmp_reg = global_addr
+vset_tmp_reg_of_mem_block(tmp_reg_id, TYPE_GLOBAL_MEMB, mb_id) :-
+    imm_gblk_id(eid, _, _, mb_id),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// ASSIGNMENT 3: tmp_reg = tmp_reg
+vset_tmp_reg_of_AT_func(tmp_reg_id, addr) :-
+    vset_tmp_reg_of_AT_func(rhs_tmp_reg_id, addr),
+    get_tmp_reg_vex_exp(eid, _, rhs_tmp_reg_id),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id) :-
+    vset_tmp_reg_of_mem_block(rhs_tmp_reg_id, mb_type, mb_id),
+    get_tmp_reg_vex_exp(eid, _, rhs_tmp_reg_id),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// ASSIGNMENT 4: tmp_reg = loc
+vset_tmp_reg_of_AT_func(tmp_reg_id, addr) :-
+    vset_loc_of_AT_func(loc, ssa_id, addr),
+    get_locs_ssa(eid, loc, ssa_id),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id) :-
+    vset_loc_of_mem_block(loc, ssa_id, mb_type, mb_id),
+    get_locs_ssa(eid, loc, ssa_id),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// ASSIGNMENT 5: loc = AT_func_addr
+vset_loc_of_AT_func(loc, ssa_id, addr) :-
+    addr_AT_func(_, addr, _),
+    imm_vex_exp(eid, _, addr),
+    set_locs_ssa(_, _, _, eid, loc, ssa_id).
+
+// ASSIGNMENT 6: loc = global_addr
+vset_loc_of_mem_block(loc, ssa_id, TYPE_GLOBAL_MEMB, mb_id) :-
+    imm_gblk_id(eid, _, _, mb_id),
+    set_locs_ssa(_, _, _, eid, loc, ssa_id).
+
+// ASSIGNMENT 7: loc = tmp_reg
+vset_loc_of_AT_func(loc, ssa_id, addr) :-
+    vset_tmp_reg_of_AT_func(tmp_reg_id, addr),
+    get_tmp_reg_vex_exp(eid, _, tmp_reg_id),
+    set_locs_ssa(_, _, _, eid, loc, ssa_id).
+vset_loc_of_mem_block(loc, ssa_id, mb_type, mb_id) :-
+    vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id),
+    get_tmp_reg_vex_exp(eid, _, tmp_reg_id),
+    set_locs_ssa(_, _, _, eid, loc, ssa_id).
+
+
+
+
+
+// UNARY OPS (only 32Uto64 and 64to32 keep a pointer, see opt_ptr_unop)
+// UNARY OP1: tmp_reg = unary_op(AT_func_addr)
+vset_tmp_reg_of_AT_func(tmp_reg_id, addr) :-
+    addr_AT_func(_, addr, _),
+    imm_vex_exp(src_eid, _, addr),
+    opt_ptr_unop(eid, src_eid),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// UNARY OP2: tmp_reg = unary_op(global_addr)
+vset_tmp_reg_of_mem_block(tmp_reg_id, TYPE_GLOBAL_MEMB, mb_id) :-
+    imm_gblk_id(src_eid, _, _, mb_id),
+    opt_ptr_unop(eid, src_eid),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// UNARY OP3: tmp_reg = unary_op(tmp_reg)
+vset_tmp_reg_of_AT_func(tmp_reg_id, addr) :-
+    vset_tmp_reg_of_AT_func(rhs_tmp_reg_id, addr),
+    get_tmp_reg_vex_exp(src_eid, _, rhs_tmp_reg_id),
+    opt_ptr_unop(eid, src_eid),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id) :-
+    vset_tmp_reg_of_mem_block(rhs_tmp_reg_id, mb_type, mb_id),
+    get_tmp_reg_vex_exp(src_eid, _, rhs_tmp_reg_id),
+    opt_ptr_unop(eid, src_eid),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+
+
+
+
+// BINARY OPS (pointer arithmetic only, see opt_ptr_binop_arg)
+// Only memory-block addresses flow through "+" and "-"; the result is never a
+// function address. C has no function-pointer arithmetic, and in a non-PIE
+// binary a function address enters as an immediate that is then only copied,
+// so a function address in an operand of "+" or "-" belongs to an integer
+// that picked it up through imprecision (e.g. an integer field loaded from a
+// table that also holds callbacks).
+
+// BINARY OP1: args are global_addr
+// tmp_reg = global_addr + _, _ + global_addr or global_addr - _
+vset_tmp_reg_of_mem_block(tmp_reg_id, TYPE_GLOBAL_MEMB, mb_id) :-
+    imm_gblk_id(arg_eid, _, _, mb_id),
+    opt_ptr_binop_arg(eid, arg_eid),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// BINARY OP2: args are tmp_reg
+// tmp_reg = tmp_reg + _, _ + tmp_reg or tmp_reg - _
+// helper: tmp_reg without corresponding sblk_id
+.decl helper_tmp_reg_no_sblk_id(tmp_reg_id: TmpReg)
+helper_tmp_reg_no_sblk_id(tmp_reg_id) :-
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(_, tmp_reg_id),
+    !tmp_reg_sblk_id(tmp_reg_id, _).
+
+vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id) :-
+    vset_tmp_reg_of_mem_block(rhs_tmp_reg_id, mb_type, mb_id),
+    get_tmp_reg_vex_exp(arg_eid, _, rhs_tmp_reg_id),
+    opt_ptr_binop_arg(eid, arg_eid),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id),
+    helper_tmp_reg_no_sblk_id(tmp_reg_id).
+
+
+
+
+
+// TRI-OPS: ITE
+// TRI-OP1: args are AT_func_addr
+// tmp_reg = ITE(_, AT_func_addr, _)
+// or tmp_reg = ITE(_, _, AT_func_addr)
+vset_tmp_reg_of_AT_func(tmp_reg_id, addr) :-
+    addr_AT_func(_, addr, _),
+    imm_vex_exp(arg_eid, _, addr),
+    (
+        if_vex_exp(eid, _, arg_eid, _);
+        if_vex_exp(eid, _, _, arg_eid)
+    ),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// TRI-OP2: args are global_addr
+// tmp_reg = ITE(_, global_addr, _)
+// or tmp_reg = ITE(_, _, global_addr)
+vset_tmp_reg_of_mem_block(tmp_reg_id, TYPE_GLOBAL_MEMB, mb_id) :-
+    imm_gblk_id(arg_eid, _, _, mb_id),
+    (
+        if_vex_exp(eid, _, arg_eid, _);
+        if_vex_exp(eid, _, _, arg_eid)
+    ),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// TRI-OP3: args are tmp_reg
+// tmp_reg = ITE(_, tmp_reg, _)
+// or tmp_reg = ITE(_, _, tmp_reg)
+vset_tmp_reg_of_AT_func(tmp_reg_id, addr) :-
+    vset_tmp_reg_of_AT_func(rhs_tmp_reg_id, addr),
+    get_tmp_reg_vex_exp(arg_eid, _, rhs_tmp_reg_id),
+    (
+        if_vex_exp(eid, _, arg_eid, _);
+        if_vex_exp(eid, _, _, arg_eid)
+    ),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id) :-
+    vset_tmp_reg_of_mem_block(rhs_tmp_reg_id, mb_type, mb_id),
+    get_tmp_reg_vex_exp(arg_eid, _, rhs_tmp_reg_id),
+    (
+        if_vex_exp(eid, _, arg_eid, _);
+        if_vex_exp(eid, _, _, arg_eid)
+    ),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+
+
+
+
+
+// LOADS
+// Only pointer-width loads (opt_ptr_load) feed LOAD1 and LOAD2.
+.decl opt_addr_expr_sets_tmp_reg(tmp_reg_id: TmpReg, addr_eid: Exp)
+opt_addr_expr_sets_tmp_reg(tmp_reg_id, addr_eid) :-
+    opt_ptr_load(eid, addr_eid),
+    opt_set_tmp_reg_vex_eid_to_tmp_reg_id(eid, tmp_reg_id).
+
+// LOAD1: tmp_reg = LOAD(global_addr)
+vset_tmp_reg_of_AT_func(tmp_reg_id, addr) :-
+    vset_mem_block_of_AT_func(TYPE_GLOBAL_MEMB, mb_id, addr),
+    imm_gblk_id(addr_eid, _, _, mb_id),
+    opt_addr_expr_sets_tmp_reg(tmp_reg_id, addr_eid).
+vset_tmp_reg_of_mem_block(tmp_reg_id, val_mb_type, val_mb_id) :-
+    vset_mem_block_of_mem_block(TYPE_GLOBAL_MEMB, mb_id, val_mb_type, val_mb_id),
+    imm_gblk_id(addr_eid, _, _, mb_id),
+    opt_addr_expr_sets_tmp_reg(tmp_reg_id, addr_eid).
+
+// LOAD2: tmp_reg = LOAD(tmp_reg)
+// if rhs tmp_reg equals addr of a mem block, "load" will get values from that mem block
+.decl opt_tmp_reg_reads_from_other(tmp_reg_id: TmpReg, rhs_tmp_reg_id: TmpReg)
+opt_tmp_reg_reads_from_other(tmp_reg_id, rhs_tmp_reg_id) :-
+    get_tmp_reg_vex_exp(addr_eid, _, rhs_tmp_reg_id),
+    opt_addr_expr_sets_tmp_reg(tmp_reg_id, addr_eid).
+
+.decl opt_tmp_reg_reads_from_mem_block(tmp_reg_id: TmpReg, mb_type: ObjectType, mb_id: MemBlkID)
+opt_tmp_reg_reads_from_mem_block(tmp_reg_id, mb_type, mb_id) :-
+    vset_tmp_reg_of_mem_block(rhs_tmp_reg_id, mb_type, mb_id),
+    opt_tmp_reg_reads_from_other(tmp_reg_id, rhs_tmp_reg_id).
+
+vset_tmp_reg_of_AT_func(tmp_reg_id, addr) :-
+    opt_tmp_reg_reads_from_mem_block(tmp_reg_id, mb_type, mb_id),
+    vset_mem_block_of_AT_func(mb_type, mb_id, addr).
+.plan 1:(2,1)
+vset_tmp_reg_of_mem_block(tmp_reg_id, val_mb_type, val_mb_id) :-
+    opt_tmp_reg_reads_from_mem_block(tmp_reg_id, mb_type, mb_id),
+    vset_mem_block_of_mem_block(mb_type, mb_id, val_mb_type, val_mb_id).
+.plan 1:(2,1)
+
+//// Original logic:
+// vset_tmp_reg_of_mem_block(tmp_reg_id, val_mb_type, val_mb_id) :-
+//     vset_tmp_reg_of_mem_block(rhs_tmp_reg_id, mb_type, mb_id),
+//     get_tmp_reg_vex_exp(addr_eid, _, rhs_tmp_reg_id),
+//     get_mem_vex_exp(eid, _, addr_eid),
+//     set_tmp_reg_vex(_, _, _, eid, tmp_reg_id),
+//     vset_mem_block_of_mem_block(mb_type, mb_id, val_mb_type, val_mb_id).
+//// Explained:
+// Register P can point to memory block M' IF:
+//     register R points to memory block M,
+//     address expression A references register R,
+//     expression E loads from address expression A,
+//     register P is set to expression E,
+//     memory block M can point to M'.
+
+
+
+
+
+// STORES (pointer-width stores only, see opt_ptr_store); no store writes
+// read-only memory (gblk_ro_key, fixed-point/preprocess.dl)
+// STORE1: STORE(global_addr) = AT_func_addr
+vset_mem_block_of_AT_func(TYPE_GLOBAL_MEMB, mb_id, addr) :-
+    addr_AT_func(_, addr, _),
+    imm_vex_exp(val_eid, _, addr),
+    opt_ptr_store(_, val_eid, addr_eid),
+    imm_gblk_id(addr_eid, _, _, mb_id),
+    !gblk_ro_key(TYPE_GLOBAL_MEMB, mb_id).
+
+// STORE2: STORE(global_addr) = global_addr
+vset_mem_block_of_mem_block(TYPE_GLOBAL_MEMB, mb_id, TYPE_GLOBAL_MEMB, val_mb_id) :-
+    imm_gblk_id(val_eid, _, _, val_mb_id),
+    opt_ptr_store(_, val_eid, addr_eid),
+    imm_gblk_id(addr_eid, _, _, mb_id),
+    !gblk_ro_key(TYPE_GLOBAL_MEMB, mb_id).
+
+// STORE3: STORE(global_addr) = tmp_reg
+vset_mem_block_of_AT_func(TYPE_GLOBAL_MEMB, mb_id, addr) :-
+    vset_tmp_reg_of_AT_func(tmp_reg_id, addr),
+    get_tmp_reg_vex_exp(val_eid, _, tmp_reg_id),
+    opt_ptr_store(_, val_eid, addr_eid),
+    imm_gblk_id(addr_eid, _, _, mb_id),
+    !gblk_ro_key(TYPE_GLOBAL_MEMB, mb_id).
+vset_mem_block_of_mem_block(TYPE_GLOBAL_MEMB, mb_id, val_mb_type, val_mb_id) :-
+    vset_tmp_reg_of_mem_block(tmp_reg_id, val_mb_type, val_mb_id),
+    get_tmp_reg_vex_exp(val_eid, _, tmp_reg_id),
+    opt_ptr_store(_, val_eid, addr_eid),
+    imm_gblk_id(addr_eid, _, _, mb_id),
+    !gblk_ro_key(TYPE_GLOBAL_MEMB, mb_id).
+
+// STORE4: STORE(tmp_reg) = AT_func_addr
+vset_mem_block_of_AT_func(mb_type, mb_id, addr) :-
+    addr_AT_func(_, addr, _),
+    imm_vex_exp(val_eid, _, addr),
+    opt_ptr_store(_, val_eid, addr_eid),
+    get_tmp_reg_vex_exp(addr_eid, _, tmp_reg_id),
+    vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id),
+    !gblk_ro_key(mb_type, mb_id).
+
+// STORE5: STORE(tmp_reg) = global_addr
+vset_mem_block_of_mem_block(mb_type, mb_id, TYPE_GLOBAL_MEMB, val_mb_id) :-
+    imm_gblk_id(val_eid, _, _, val_mb_id),
+    opt_ptr_store(_, val_eid, addr_eid),
+    get_tmp_reg_vex_exp(addr_eid, _, tmp_reg_id),
+    vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id),
+    !gblk_ro_key(mb_type, mb_id).
+
+// STORE6: STORE(tmp_reg) = tmp_reg
+vset_mem_block_of_AT_func(mb_type, mb_id, addr) :-
+    vset_tmp_reg_of_AT_func(rhs_tmp_reg_id, addr),
+    get_tmp_reg_vex_exp(val_eid, _, rhs_tmp_reg_id),
+    opt_ptr_store(_, val_eid, addr_eid),
+    get_tmp_reg_vex_exp(addr_eid, _, tmp_reg_id),
+    vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id),
+    !gblk_ro_key(mb_type, mb_id).
+   .plan 1:(5,4,3,2,1)
+
+//// Original logic:
+// vset_mem_block_of_mem_block(mb_type, mb_id, val_mb_type, val_mb_id) :-
+//     vset_tmp_reg_of_mem_block(rhs_tmp_reg_id, val_mb_type, val_mb_id),
+//     get_tmp_reg_vex_exp(val_eid, _, rhs_tmp_reg_id),
+//     set_mem_vex(_, _, _, val_eid, addr_eid),
+//     get_tmp_reg_vex_exp(addr_eid, _, tmp_reg_id),
+//     vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id).
+//// Explained:
+// Memory block M can point to memory block M' IF:
+//     register R points to M',
+//     expression V references register R,
+//     V is stored into memory at address expression A,
+//     expression A references register P,
+//     P points to M.
+
+.decl opt_tmp_reg_read_into_addr(tmp_reg_id: TmpReg, addr_eid: Exp)
+opt_tmp_reg_read_into_addr(rhs_tmp_reg_id, addr_eid) :-
+    get_tmp_reg_vex_exp(val_eid, _, rhs_tmp_reg_id),
+    opt_ptr_store(_, val_eid, addr_eid).
+
+.decl opt_tmp_reg_read_into_addr_derived_from_other(tmp_reg_id: TmpReg, rhs_tmp_reg_id: TmpReg)
+opt_tmp_reg_read_into_addr_derived_from_other(tmp_reg_id, rhs_tmp_reg_id) :-
+    opt_tmp_reg_read_into_addr(rhs_tmp_reg_id, addr_eid),
+    get_tmp_reg_vex_exp(addr_eid, _, tmp_reg_id).
+
+vset_mem_block_of_mem_block(mb_type, mb_id, val_mb_type, val_mb_id) :-
+    vset_tmp_reg_of_mem_block(rhs_tmp_reg_id, val_mb_type, val_mb_id),
+    opt_tmp_reg_read_into_addr_derived_from_other(tmp_reg_id, rhs_tmp_reg_id),
+    vset_tmp_reg_of_mem_block(tmp_reg_id, mb_type, mb_id),
+    !gblk_ro_key(mb_type, mb_id).
+.plan 1:(3,2,1)

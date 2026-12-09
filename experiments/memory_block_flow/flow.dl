@@ -1,0 +1,74 @@
+// Experimental BPA-X variant: block identities and pointer domain are unchanged.
+.decl ab_point(pc: Addr, order: Order, point: unsigned)
+.decl ab_entry(pc: Addr, point: unsigned)
+.decl ab_exit(pc: Addr, point: unsigned)
+.decl ab_local(src: unsigned, dst: unsigned)
+.input ab_point, ab_entry, ab_exit, ab_local
+
+.decl ab_flow(src: unsigned, dst: unsigned)
+ab_flow(s, d) :- ab_local(s, d).
+ab_flow(s, d) :- edge(a, b), ab_exit(a, s), ab_entry(b, d).
+ab_flow(s, d) :- inter_succ(a, b), ab_exit(a, s), ab_entry(b, d).
+
+.decl ab_load(p: unsigned, t: ObjectType, b: MemBlkID, tmp: TmpReg)
+.decl ab_load_expr(p: unsigned, tmp: TmpReg, ea: Exp)
+ab_load_expr(p, tmp, ea) :- opt_ptr_load(e, ea), set_tmp_reg_vex(pc, o, _, e, tmp), ab_point(pc, o, p).
+ab_load(p, TYPE_GLOBAL_MEMB, b, tmp) :- ab_load_expr(p, tmp, ea), imm_gblk_id(ea, _, _, b).
+ab_load(p, t, b, tmp) :- ab_load_expr(p, tmp, ea), get_tmp_reg_vex_exp(ea, _, ptr),
+    vset_tmp_reg_of_mem_block(ptr, t, b).
+
+.decl ab_store_expr(p: unsigned, v: Exp, ea: Exp)
+ab_store_expr(p, v, ea) :- set_mem_vex(pc, o, PTR_BITS, v, ea), ab_point(pc, o, p).
+.decl ab_store(p: unsigned, t: ObjectType, b: MemBlkID, v: Exp)
+ab_store(p, TYPE_GLOBAL_MEMB, b, v) :- ab_store_expr(p, v, ea), imm_gblk_id(ea, _, _, b),
+    !gblk_ro_key(TYPE_GLOBAL_MEMB, b).
+ab_store(p, t, b, v) :- ab_store_expr(p, v, ea), get_tmp_reg_vex_exp(ea, _, tmp),
+    vset_tmp_reg_of_mem_block(tmp, t, b), !gblk_ro_key(t, b).
+
+.decl ab_rhs_func(e: Exp, f: Addr)
+ab_rhs_func(e, f) :- imm_vex_exp(e, _, f), addr_AT_func(_, f, _).
+ab_rhs_func(e, f) :- get_tmp_reg_vex_exp(e, _, tmp), vset_tmp_reg_of_AT_func(tmp, f).
+.decl ab_rhs_ptr(e: Exp, t: ObjectType, b: MemBlkID)
+ab_rhs_ptr(e, TYPE_GLOBAL_MEMB, b) :- imm_gblk_id(e, _, _, b).
+ab_rhs_ptr(e, t, b) :- get_tmp_reg_vex_exp(e, _, tmp), vset_tmp_reg_of_mem_block(tmp, t, b).
+
+.decl ab_write_func(p: unsigned, t: ObjectType, b: MemBlkID, f: Addr)
+.decl ab_write_ptr(p: unsigned, t: ObjectType, b: MemBlkID, vt: ObjectType, vb: MemBlkID)
+ab_write_func(p, t, b, f) :- ab_store(p, t, b, e), ab_rhs_func(e, f).
+ab_write_ptr(p, t, b, vt, vb) :- ab_store(p, t, b, e), ab_rhs_ptr(e, vt, vb).
+
+// Preserve original block summaries for BPA-X's stack-argument transfer.
+vset_mem_block_of_AT_func(t, b, f) :- ab_write_func(_, t, b, f).
+vset_mem_block_of_mem_block(t, b, vt, vb) :- ab_write_ptr(_, t, b, vt, vb).
+
+.decl ab_initial_func(t: ObjectType, b: MemBlkID, f: Addr)
+.decl ab_initial_ptr(t: ObjectType, b: MemBlkID, vt: ObjectType, vb: MemBlkID)
+.input ab_initial_func(filename="vset_mem_block_of_AT_func.facts")
+.input ab_initial_ptr(filename="vset_mem_block_of_mem_block.facts")
+vset_tmp_reg_of_AT_func(tmp, f) :- ab_load(_, t, b, tmp), ab_initial_func(t, b, f).
+vset_tmp_reg_of_mem_block(tmp, vt, vb) :- ab_load(_, t, b, tmp), ab_initial_ptr(t, b, vt, vb).
+vset_tmp_reg_of_AT_func(tmp, f) :- ab_load(_, TYPE_LOCAL_MEMB, b, tmp),
+    sblk_arg_pass_conn(caller, b), vset_mem_block_of_AT_func(TYPE_LOCAL_MEMB, caller, f).
+vset_tmp_reg_of_mem_block(tmp, vt, vb) :- ab_load(_, TYPE_LOCAL_MEMB, b, tmp),
+    sblk_arg_pass_conn(caller, b), vset_mem_block_of_mem_block(TYPE_LOCAL_MEMB, caller, vt, vb).
+
+// Flow-insensitive reference within this rewritten pair.
+// This mode normalizes the same access joins for an extra apples-to-apples check.
+#ifdef AB_FLOW_DISABLED
+vset_tmp_reg_of_AT_func(tmp, f) :- ab_load(_, t, b, tmp), vset_mem_block_of_AT_func(t, b, f).
+vset_tmp_reg_of_mem_block(tmp, vt, vb) :- ab_load(_, t, b, tmp), vset_mem_block_of_mem_block(t, b, vt, vb).
+#else
+// Demand by object and control-flow point. Updates stay weak at block granularity.
+.decl ab_need(p: unsigned, t: ObjectType, b: MemBlkID)
+ab_need(p, t, b) :- ab_load(p, t, b, _).
+ab_need(p, t, b) :- ab_flow(p, q), ab_need(q, t, b).
+
+.decl ab_live_func(p: unsigned, t: ObjectType, b: MemBlkID, f: Addr)
+.decl ab_live_ptr(p: unsigned, t: ObjectType, b: MemBlkID, vt: ObjectType, vb: MemBlkID)
+ab_live_func(q, t, b, f) :- ab_flow(p, q), ab_write_func(p, t, b, f), ab_need(q, t, b).
+ab_live_func(q, t, b, f) :- ab_flow(p, q), ab_live_func(p, t, b, f), ab_need(q, t, b).
+ab_live_ptr(q, t, b, vt, vb) :- ab_flow(p, q), ab_write_ptr(p, t, b, vt, vb), ab_need(q, t, b).
+ab_live_ptr(q, t, b, vt, vb) :- ab_flow(p, q), ab_live_ptr(p, t, b, vt, vb), ab_need(q, t, b).
+vset_tmp_reg_of_AT_func(tmp, f) :- ab_load(p, t, b, tmp), ab_live_func(p, t, b, f).
+vset_tmp_reg_of_mem_block(tmp, vt, vb) :- ab_load(p, t, b, tmp), ab_live_ptr(p, t, b, vt, vb).
+#endif

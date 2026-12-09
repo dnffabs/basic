@@ -1,0 +1,165 @@
+#include "../utils/types.dl"
+#include "../utils/regs.dl"
+
+// reg SSA related rules
+.decl set_locs_ssa(addr: Addr, order: Order, size: Width, eid: Exp, loc: Loc, ssa_id: LocSSA)
+// .output set_locs_ssa(filename="set_locs_ssa.facts")
+.decl get_locs_ssa(eid: Exp, loc: Loc, ssa_id: LocSSA)
+// .output get_locs_ssa(filename="get_locs_ssa.facts")
+
+.decl alloc_return_addr(addr: Addr, mb_id: MemBlkID)
+.decl alloc_return_loc_ssa_id(loc: Loc, ssa_id: LocSSA, mb_id: MemBlkID)
+
+// reaching def at the begining of each BB
+.decl reaching_def_in_local(bb_addr: Addr, loc: Loc, ssa_id: LocSSA)
+.decl reaching_def_in_global(bb_addr: Addr, loc: Loc, ssa_id: LocSSA)
+// reaching def at the end of each BB
+.decl reaching_def_out_local(bb_addr: Addr, loc: Loc, ssa_id: LocSSA)
+.decl reaching_def_out_global(bb_addr: Addr, loc: Loc, ssa_id: LocSSA)
+// .output reaching_def_in_local(filename="reaching_def_in_local.facts")
+// .output reaching_def_in_global(filename="reaching_def_in_global.facts")
+// .output reaching_def_out_local(filename="reaching_def_out_local.facts")
+// .output reaching_def_out_global(filename="reaching_def_out_global.facts")
+
+
+.decl vset_tmp_reg_of_AT_func(tmp_reg_id: TmpReg, addr: Addr)
+.decl vset_loc_of_AT_func(loc: Loc, ssa_id: LocSSA, addr: Addr)
+.decl vset_mem_block_of_AT_func(mb_type: ObjectType, mb_id: MemBlkID, addr: Addr)
+.input vset_mem_block_of_AT_func // global memory blocks have initial values of AT functions
+.decl vset_tmp_reg_of_mem_block(tmp_reg_id: TmpReg, mb_type: ObjectType, mb_id: MemBlkID)
+.decl vset_loc_of_mem_block(loc: Loc, ssa_id: LocSSA, mb_type: ObjectType, mb_id: MemBlkID)
+.decl vset_mem_block_of_mem_block(mb_type: ObjectType, mb_id: MemBlkID, val_mb_type: ObjectType, val_mb_id: MemBlkID)
+.input vset_mem_block_of_mem_block // global memory blocks have initial values of addr of global memory blocks
+
+// .output vset_tmp_reg_of_AT_func(filename="vset_tmp_reg_of_AT_func.facts")
+// .output vset_loc_of_AT_func(filename="vset_loc_of_AT_func.facts")
+// .output vset_mem_block_of_AT_func(filename="vset_mem_block_of_AT_func.facts")
+// .output vset_tmp_reg_of_mem_block(filename="vset_tmp_reg_of_mem_block.facts")
+// .output vset_loc_of_mem_block(filename="vset_loc_of_mem_block.facts")
+// .output vset_mem_block_of_mem_block(filename="vset_mem_block_of_mem_block.facts")
+
+
+// Final result: indirect calls
+.decl icall_target(call_site: Addr, call_target: Addr)
+.output icall_target(filename="icall_target.facts")
+
+// icall outgoing call edge
+.decl icall_call_edge(call_site: Addr, call_target: Addr)
+// icall return edge
+.decl icall_return_edge(ret_addr: Addr, to_addr: Addr)
+
+
+
+
+// other rules: control and data flow related rules
+// all CFG edges including calls and returns edges
+.decl edge(from_addr: Addr, to_addr: Addr)
+.input edge
+// .output edge(filename="edge.facts") // Note: edge.facts are changed after adding indirect call edges
+
+// local edge not crossing function boundary
+.decl edge_local(from_addr: Addr, to_addr: Addr)
+.input edge_local
+
+// the last definition of an register in each BB
+.decl bb_last_reg_def(bb_addr: Addr, def_addr: Addr, def_order: Order, loc: Loc)
+.input bb_last_reg_def
+
+// the last def of an register before a use in the same BB
+.decl last_def_before_use_local(def_addr: Addr, def_order: Order, use_addr: Addr, use_order: Order, loc: Loc)
+.input last_def_before_use_local
+
+// the special edges connecting the BB before and after the call
+.decl inter_succ(from_addr: Addr, to_addr: Addr)
+.input inter_succ
+
+.decl jumps(addr: Addr, jumpkind: symbol, dest_type: symbol, dest_val: unsigned)
+.input jumps
+
+// other rules: instruction related rules
+.decl set_loc_vex(addr: Addr, order: Order, size: Width, eid: Exp, loc: Loc)
+.input set_loc_vex
+
+.decl set_loc_vex_offset(addr: Addr, order: Order, size: Width, eid: Exp, loc: Loc, offset: number)
+.input set_loc_vex_offset
+
+.decl set_loc_vex_sblk_id(addr: Addr, order: Order, size: Width, eid: Exp, loc: Loc, mb_id: MemBlkID)
+.input set_loc_vex_sblk_id
+
+.decl get_loc_vex_exp(eid: Exp, loc: Loc)
+.input get_loc_vex_exp
+
+.decl get_loc_vex_exp_sblk_id(eid: Exp, loc: Loc, mb_id: MemBlkID)
+.input get_loc_vex_exp_sblk_id
+
+.decl set_tmp_reg_vex(addr: Addr, order: Order, size: Width, eid: Exp, tmp_reg: TmpReg)
+.input set_tmp_reg_vex
+
+.decl get_tmp_reg_vex_exp(eid: Exp, size: Width, tmp_reg: TmpReg)
+.input get_tmp_reg_vex_exp
+
+.decl tmp_reg_sblk_id(tmp_reg_id: TmpReg, mb_id: MemBlkID)
+.input tmp_reg_sblk_id
+
+.decl set_mem_vex(addr: Addr, order: Order, size: Width, val_eid: Exp, addr_eid: Exp)
+.input set_mem_vex
+
+.decl get_mem_vex_exp(val_eid: Exp, size: Width, addr_eid: Exp)
+.input get_mem_vex_exp
+
+.decl mloc_sblk(mb_id: MemBlkID, func_addr: Addr, lower_bound: number, upper_bound: number, lower_valid_flag: Bool, upper_valid_flag: Bool, call_site: Addr)
+.input mloc_sblk
+
+.decl mloc_gblk(mb_id: MemBlkID, lower_addr: Addr, upper_addr: Addr, lower_valid_flag: Bool, upper_valid_flag: Bool)
+.input mloc_gblk
+
+.decl mloc_hblk(mb_id: MemBlkID, alloc_addr: Addr)
+.input mloc_hblk
+
+.decl imm_vex_exp(eid: Exp, size: Width, const: unsigned)
+.input imm_vex_exp
+
+.decl imm_gblk_id(eid: Exp, size: Width, const: unsigned, mb_id: MemBlkID)
+.input imm_gblk_id
+
+// content keys in read-only memory, which stores never write
+// (fixed-point/preprocess.dl)
+.decl gblk_ro_key(key_type: ObjectType, key_id: MemBlkID)
+.input gblk_ro_key
+
+.decl binop_dl_exp(eid: Exp, size: Width, op: symbol, arg1: Exp, arg2: Exp)
+.input binop_dl_exp
+
+.decl unop_vex_exp(eid: Exp, op: symbol, arg: Exp)
+.input unop_vex_exp
+
+.decl if_vex_exp(eid: Exp, cond_eid: Exp, true_eid: Exp, false_eid: Exp)
+.input if_vex_exp
+
+// start and end (incl.) address of each BB
+.decl bb_addr_bound(start_addr: Addr, end_addr: Addr)
+.input bb_addr_bound
+
+.decl bb_addr_bound_instr(bb_start_addr: Addr, instr_addr: Addr)
+.input bb_addr_bound_instr
+
+.decl addr_func(name: FuncName, lower: Addr, upper: Addr)
+.input addr_func
+
+.decl addr_func_instr(func_addr: Addr, instr_addr: Addr)
+.input addr_func_instr
+
+.decl addr_AT_func(name: FuncName, lower: Addr, upper: Addr)
+.input addr_AT_func
+
+
+
+#include "set_locs_ssa.dl"
+#include "reaching_def.dl"
+#include "get_locs_ssa.dl"
+#include "sblk_arg_pass_conn.dl"
+#include "vset_by_instr.dl"
+#include "vset_by_others.dl"
+#include "add_icall_edges.dl"
+
+#include "../refine/baseline.dl"

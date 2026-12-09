@@ -1,0 +1,189 @@
+
+get_locs_ssa(eid, loc, ssa_id) :-
+    get_loc_vex_exp(eid, loc),
+    set_tmp_reg_vex(addr, order, _, eid, _),
+    bb_addr_bound_instr(bb_addr, addr),
+    CALLER_SAVED_REGS(loc),
+    !last_def_before_use_local(_, _, addr, order, loc), // not re-defined in this BB
+    reaching_def_in_global(bb_addr, loc, ssa_id). // read from IN set of reaching def
+get_locs_ssa(eid, loc, ssa_id) :-
+    get_loc_vex_exp(eid, loc),
+    set_tmp_reg_vex(addr, order, _, eid, _),
+    CALLER_SAVED_REGS(loc),
+    last_def_before_use_local(def_addr, def_order, addr, order, loc), // re-defined in this BB
+    set_locs_ssa(def_addr, def_order, _, _, loc, ssa_id). // read from set_locs_ssa
+
+get_locs_ssa(eid, loc, ssa_id) :-
+    get_loc_vex_exp(eid, loc),
+    set_tmp_reg_vex(addr, order, _, eid, _),
+    bb_addr_bound_instr(bb_addr, addr),
+    CALLEE_SAVED_REGS(loc),
+    !last_def_before_use_local(_, _, addr, order, loc), // not re-defined in this BB
+    reaching_def_in_local(bb_addr, loc, ssa_id). // read from IN set of reaching def
+get_locs_ssa(eid, loc, ssa_id) :-
+    get_loc_vex_exp(eid, loc),
+    set_tmp_reg_vex(addr, order, _, eid, _),
+    CALLEE_SAVED_REGS(loc),
+    last_def_before_use_local(def_addr, def_order, addr, order, loc), // re-defined in this BB
+    set_locs_ssa(def_addr, def_order, _, _, loc, ssa_id). // read from set_locs_ssa
+
+
+// // find phi func src reg (local version)
+// .decl helper_ssa_phi_local(bb_start_addr: unsigned, loc: Loc, ssa_id: number)
+// helper_ssa_phi_local(phi_bb_addr, loc, ssa_id) :-
+//     set_locs_ssa(addr, _, _, _, loc, ssa_id),
+//     bb_addr_bound_instr(def_bb_addr, addr),
+//     dom_frontier_local(def_bb_addr, phi_bb_addr),
+//     CALLEE_SAVED_REGS(loc).
+
+// // generate unique SSA ID for phi func dest reg (local version)
+// .decl helper_ssa_phi_local_key(key: symbol, addr: unsigned, loc: Loc)
+// helper_ssa_phi_local_key(key, addr, loc) :-
+//     helper_ssa_phi_local(addr, loc, _),
+//     key = cat("helper_ssa_phi_local_key|",
+//         cat(cat(to_string(addr), "|"),
+//             loc)).
+
+// // phi func (local version)
+// ssa_phi_local(new_ssa_id, bb_start_addr, loc, ssa_id) :-
+//     helper_ssa_phi_local(bb_start_addr, loc, ssa_id),
+//     helper_ssa_phi_local_key(key, bb_start_addr, loc),
+//     new_ssa_id = ord(key).
+
+
+
+// // find phi func src reg (local version)
+// .decl helper_ssa_phi_global(bb_start_addr: unsigned, loc: Loc, ssa_id: number)
+// helper_ssa_phi_global(phi_bb_addr, loc, ssa_id) :-
+//     set_locs_ssa(addr, _, _, _, loc, ssa_id),
+//     bb_addr_bound_instr(def_bb_addr, addr),
+//     dom_frontier_global(def_bb_addr, phi_bb_addr),
+//     CALLER_SAVED_REGS(loc).
+
+// // insert dummy phi functions for caller-saved registers right after each call site
+// helper_ssa_phi_global(bb_start_addr, loc, ssa_id) :-
+//     inter_succ(_, bb_start_addr), // the BB right after call site
+//     CALLER_SAVED_REGS(loc),
+//     ssa_id = -1.
+
+// // generate unique SSA ID for phi func dest reg (global version)
+// .decl helper_ssa_phi_global_key(key: symbol, addr: unsigned, loc: Loc)
+// helper_ssa_phi_global_key(key, addr, loc) :-
+//     helper_ssa_phi_global(addr, loc, _),
+//     key = cat("helper_ssa_phi_global_key|",
+//         cat(cat(to_string(addr), "|"),
+//             loc)).
+
+// // phi func (global version)
+// ssa_phi_global(new_ssa_id, bb_start_addr, loc, ssa_id) :-
+//     helper_ssa_phi_global(bb_start_addr, loc, ssa_id),
+//     helper_ssa_phi_global_key(key, bb_start_addr, loc),
+//     new_ssa_id = ord(key).
+    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// // helper for finding the live def at the end of the src BB in edge
+// .decl helper_live_def_src_edge(bb_addr: unsigned, loc: Loc, ssa_id: number)
+// helper_live_def_src_edge(bb_addr, loc, ssa_id) :-
+//     edge(bb_addr, _),
+//     bb_last_reg_def(bb_addr, def_addr, def_order, loc),
+//     set_locs_ssa(def_addr, def_order, _, _, loc, ssa_id).
+// helper_live_def_src_edge(bb_addr, loc, ssa_id) :-
+//     edge(bb_addr, _),
+//     !bb_last_reg_def(bb_addr, _, _, loc),
+//     live_var_global(bb_addr, loc, ssa_id).
+
+// ssa_phi_global(new_ssa_id, bb_start_addr, loc, ssa_id) :-
+//     edge(from_addr, bb_start_addr),
+//     bb_addr_bound_instr(src_bb_addr, from_addr),
+//     helper_live_def_src_edge(src_bb_addr, loc, ssa_id),
+//     ssa_phi_global(new_ssa_id, bb_start_addr, loc, _).
+
+// // DEBUG
+// // Part 3: get register-related facts in SSA form
+// // live variable analysis
+// // case 1: ssa is inserted at the begining of current BB
+// live_var_local(bb_addr, loc, ssa_id) :-
+//     ssa_phi_local(ssa_id, bb_addr, loc, _).
+// // case 2: No ssa inserted, and the var is not redefined in pred
+// live_var_local(bb_addr, loc, ssa_id) :-
+//     !ssa_phi_local(_, bb_addr, loc, _),
+//     !set_locs_ssa(addr, _, _, _, loc, _), // not defined in pred
+//     bb_addr_bound_instr(pred_addr, addr),
+//     cfg_edges_local(pred_addr, bb_addr),
+//     live_var_local(pred_addr, loc, ssa_id).
+// // case 3: No ssa inserted, and the var is defined in pred
+// live_var_local(bb_addr, loc, ssa_id) :-
+//     !ssa_phi_local(_, bb_addr, loc, _),
+//     set_locs_ssa(addr, _, _, _, loc, ssa_id), // defined in pred
+//     bb_addr_bound_instr(pred_addr, addr),
+//     cfg_edges_local(pred_addr, bb_addr).
+
+
+// // case 1: ssa is inserted at the begining of current BB
+// live_var_global(bb_addr, loc, ssa_id) :-
+//     ssa_phi_global(ssa_id, bb_addr, loc, _).
+// // case 2: No ssa inserted, and the var is not redefined in pred
+// live_var_global(bb_addr, loc, ssa_id) :-
+//     !ssa_phi_global(_, bb_addr, loc, _),
+//     !set_locs_ssa(addr, _, _, _, loc, _), // not defined in pred
+//     bb_addr_bound_instr(pred_addr, addr),
+//     cfg_edges_global(pred_addr, bb_addr),
+//     live_var_global(pred_addr, loc, ssa_id).
+// // case 3: No ssa inserted, and the var is defined in pred
+// live_var_global(bb_addr, loc, ssa_id) :-
+//     !ssa_phi_global(_, bb_addr, loc, _),
+//     set_locs_ssa(addr, _, _, _, loc, ssa_id), // defined in pred
+//     bb_addr_bound_instr(pred_addr, addr),
+//     cfg_edges_global(pred_addr, bb_addr).
+
+
+// // The getter of each register
+// // use -1 for SSA ID if the definition is not found
+// get_locs_ssa(addr, eid, loc, ssa_id) :-
+//     get_locs(addr, eid, loc),
+//     live_var_local(bb_addr, loc, ssa_id),
+//     bb_addr_bound_instr(bb_addr, addr),
+//     CALLEE_SAVED_REGS(loc).
+// get_locs_ssa(addr, eid, loc, ssa_id) :-
+//     get_locs(addr, eid, loc),
+//     live_var_global(bb_addr, loc, ssa_id),
+//     bb_addr_bound_instr(bb_addr, addr),
+//     CALLER_SAVED_REGS(loc).
+// get_locs_ssa(addr, eid, loc, -1) :-
+//     get_locs(addr, eid, loc),
+//     !live_var_local(bb_addr, loc, _),
+//     !live_var_global(bb_addr, loc, _),
+//     bb_addr_bound_instr(bb_addr, addr).
+
+

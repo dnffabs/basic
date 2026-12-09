@@ -1,0 +1,38 @@
+
+// Each set has a unique SSA id
+set_locs_ssa(addr, order, size, eid, loc, ssa_id) :-
+    set_loc_vex(addr, order, size, eid, loc),
+    ssa_id = as(ord(key), LocSSA),
+    key = cat("set_locs_ssa|",
+        cat(to_string(addr),
+            cat("|",
+                to_string(order)))).
+
+
+// The next instruction after memory allocation library function is returned
+alloc_return_addr(addr, mb_id) :-
+    inter_succ(heap_alloc_addr, addr),
+    mloc_hblk(mb_id, heap_alloc_addr).
+
+// loc ssa_id is also used for return value of memory allocation functions
+alloc_return_loc_ssa_id(loc, ssa_id, mb_id) :-
+    #ifdef X86
+    loc = "eax",
+    #elif AMD64
+    loc = "rax",
+    #endif
+    alloc_return_addr(_, mb_id),
+    key = cat("alloc_return_loc_ssa_id|", to_string(mb_id)),
+    ssa_id = as(ord(key), LocSSA).
+
+// // Case 2: implicit set by return of memory allocation functions
+// set_locs_ssa(addr, order, size, eid, loc, ssa_id) :-
+//     alloc_return_addr(addr, mb_id),
+//     alloc_return_loc_ssa_id(loc, ssa_id, mb_id),
+//     order = 0, // 0 is before any sub-instructions
+//     #ifdef X86
+//     size = 32,
+//     #elif AMD64
+//     size = 64,
+//     #endif
+//     eid = -1. // -1 means implicit set, not used

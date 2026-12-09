@@ -1,0 +1,131 @@
+#ifdef X86
+#define WORD_SIZE 4
+#elif AMD64
+#define WORD_SIZE 8
+#endif
+
+// build relations for local mem blk in callees and callers passed via arguments
+//
+// Known limitations
+// -----------------
+// The conservative fallback disjunct that used to sit below was removed. It
+// connected a caller block with an unknown call site whenever no block carried
+// the call site. Removal was measured over 20 tests: 18 byte-identical, and
+// test_50/test_52 lost only false positives (TP and FN unchanged, AICT -6%,
+// test_52 10% faster on 8% less memory). Single-change ablation on lighttpd
+// -O2 32-bit later confirmed restoring it changes nothing there either. That
+// makes the removal safe on the evidence gathered, not proven safe in general:
+// a program whose argument-region blocks are tagged less completely could
+// still need it.
+//
+// A reversed tail call contributes nothing when its stack pointer offset
+// cannot be recovered. call_site_sp_offset takes the last sp write in the tail
+// call's basic block, or bb_reg_offset for the block entry; if neither is
+// available the site is skipped.
+.decl sblk_arg_pass_conn(caller_mb_id: MemBlkID, callee_mb_id: MemBlkID)
+// .output sblk_arg_pass_conn(filename="sblk_arg_pass_conn.facts")
+
+.decl func_arg_pass_instr_addr(instr_addr: Addr, call_site: Addr, max_total_arg_size: number)
+.input func_arg_pass_instr_addr
+
+.decl bb_reg_offset(bb_addr: Addr, loc: Loc, offset: number)
+.input bb_reg_offset
+
+// The stack pointer offset the callee sees on entry. A call writes the stack
+// pointer itself when it pushes the return address, so its own set_loc_vex_offset
+// carries the value. A reversed tail call is a jmp: it never writes the stack
+// pointer and inherits the return address already on the stack, so take the
+// last stack pointer write in its basic block, or the block entry value when
+// the block has none.
+.decl call_site_sp_offset(call_site: Addr, offset: number)
+call_site_sp_offset(call_site, offset) :-
+    jumps(call_site, "Call", _, _),
+    set_loc_vex_offset(call_site, _, _, _, loc, offset),
+    SP_REG(loc).
+
+.decl tc_sp_write_before(call_site: Addr, addr: Addr)
+tc_sp_write_before(call_site, addr) :-
+    jumps(call_site, "TC_Call", _, _),
+    bb_addr_bound_instr(bb_addr, call_site),
+    bb_addr_bound_instr(bb_addr, addr),
+    addr < call_site,
+    set_loc_vex_offset(addr, _, _, _, loc, _),
+    SP_REG(loc).
+
+.decl tc_sp_write_superseded(call_site: Addr, addr: Addr)
+tc_sp_write_superseded(call_site, addr) :-
+    tc_sp_write_before(call_site, addr),
+    tc_sp_write_before(call_site, later),
+    later > addr.
+
+call_site_sp_offset(call_site, offset) :-
+    tc_sp_write_before(call_site, addr),
+    !tc_sp_write_superseded(call_site, addr),
+    set_loc_vex_offset(addr, _, _, _, loc, offset),
+    SP_REG(loc).
+
+call_site_sp_offset(call_site, offset) :-
+    jumps(call_site, "TC_Call", _, _),
+    !tc_sp_write_before(call_site, _),
+    bb_addr_bound_instr(bb_addr, call_site),
+    bb_reg_offset(bb_addr, loc, offset),
+    SP_REG(loc).
+
+sblk_arg_pass_conn(caller_mb_id, callee_mb_id) :-
+    edge(call_site_addr, callee_func_addr),
+    (
+        jumps(call_site_addr, "Call", _, _);
+        jumps(call_site_addr, "TC_Call", _, _)
+    ),
+    call_site_sp_offset(call_site_addr, caller_sp_offset),
+    addr_func_instr(caller_func_addr, call_site_addr),
+    // Find the caller's stack block related to the argument. Only a block carrying this call site is used. A conservative fallback used to
+    // connect to the caller's block with unknown call site addr whenever no block carried this call site; it was removed after measuring
+    // tests 34-53 (hmmer, h264ref, gobmk; -O0 through -O3; both bitnesses). 18 of the 20 produced byte-identical icall_target.facts. The two
+    // that changed, test_50 and test_52, lost only false positives: TP and FN are unchanged in every test, AICT drops ~6%, and test_52 runs
+    // 10% faster on 8% less memory. Note this holds given the call-site tags that utils/get_func_arg_pass_instr_addr.py now produces for
+    // indirect call sites; before that generator fix the fallback was the only branch reaching them.
+    mloc_sblk(caller_mb_id, caller_func_addr, caller_mb_lower, caller_mb_upper, caller_mb_lower_flag, TRUE, call_site_addr),
+    // A call reaches its callee from below the caller's frame base, so its
+    // outgoing argument blocks end at or before offset 0. A reversed tail call
+    // has already restored the stack pointer, so it writes its arguments into
+    // the region that holds the caller's own incoming arguments, above offset
+    // 0. Relax the "caller's local" test for that case only.
+    (
+        caller_mb_upper <= 0;
+        jumps(call_site_addr, "TC_Call", _, _)
+    ),
+    // find the callee's stack block
+    mloc_sblk(callee_mb_id, callee_func_addr, callee_mb_lower, callee_mb_upper, TRUE, callee_mb_upper_flag, _),
+    // find overlapped stack memory blocks
+    // many-to-many mapping to accommodate over-approximate sized local blocks
+    (
+        (
+            caller_mb_lower_flag = TRUE,
+            callee_mb_upper_flag = TRUE,
+            callee_mb_lower < caller_mb_upper - caller_sp_offset,
+            callee_mb_upper > caller_mb_lower - caller_sp_offset,
+            callee_mb_lower >= WORD_SIZE, // callee's argument
+            caller_mb_lower - caller_sp_offset >= WORD_SIZE // callee's argument
+        );
+        (
+            caller_mb_lower_flag = TRUE,
+            callee_mb_upper_flag = FALSE,
+            callee_mb_lower < caller_mb_upper - caller_sp_offset,
+            callee_mb_lower >= WORD_SIZE, // callee's argument
+            caller_mb_lower - caller_sp_offset >= WORD_SIZE // callee's argument
+        );
+        (
+            caller_mb_lower_flag = FALSE,
+            callee_mb_upper_flag = TRUE,
+            caller_mb_upper - caller_sp_offset > callee_mb_lower,
+            callee_mb_lower >= WORD_SIZE // callee's argument
+        );
+        (
+            caller_mb_lower_flag = FALSE,
+            callee_mb_upper_flag = FALSE,
+            caller_mb_upper - caller_sp_offset > callee_mb_lower,
+            callee_mb_lower >= WORD_SIZE // callee's argument
+        )
+    ).
+

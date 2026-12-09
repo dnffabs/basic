@@ -1,0 +1,39 @@
+
+// Standard reaching definitions analysis for reg
+reaching_def_in_global(bb_addr, loc, ssa_id) :-
+    reaching_def_out_global(pred_bb_addr, loc, ssa_id),
+    CALLER_SAVED_REGS(loc),
+    bb_addr_bound_instr(pred_bb_addr, pred_addr),
+    edge(pred_addr, bb_addr).
+  .plan 1:(4,3,1,2)
+// special in-set for returning from memory allocation functions
+reaching_def_in_global(bb_addr, loc, ssa_id) :-
+    #ifdef X86
+    loc = "eax",
+    #elif AMD64
+    loc = "rax",
+    #endif
+    alloc_return_addr(bb_addr, mb_id),
+    alloc_return_loc_ssa_id(loc, ssa_id, mb_id).
+reaching_def_in_local(bb_addr, loc, ssa_id) :-
+    CALLEE_SAVED_REGS(loc),
+    (edge_local(pred_addr, bb_addr); inter_succ(pred_addr, bb_addr)),
+    bb_addr_bound_instr(pred_bb_addr, pred_addr),
+    reaching_def_out_local(pred_bb_addr, loc, ssa_id).
+
+reaching_def_out_global(bb_addr, loc, ssa_id) :-
+    reaching_def_in_global(bb_addr, loc, ssa_id),
+    CALLER_SAVED_REGS(loc),
+    !bb_last_reg_def(bb_addr, _, _, loc).
+reaching_def_out_global(bb_addr, loc, ssa_id) :-
+    CALLER_SAVED_REGS(loc),
+    set_locs_ssa(def_addr, def_order, _, _, loc, ssa_id),
+    bb_last_reg_def(bb_addr, def_addr, def_order, loc).
+reaching_def_out_local(bb_addr, loc, ssa_id) :-
+    reaching_def_in_local(bb_addr, loc, ssa_id),
+    CALLEE_SAVED_REGS(loc),
+    !bb_last_reg_def(bb_addr, _, _, loc).
+reaching_def_out_local(bb_addr, loc, ssa_id) :-
+    CALLEE_SAVED_REGS(loc),
+    set_locs_ssa(def_addr, def_order, _, _, loc, ssa_id),
+    bb_last_reg_def(bb_addr, def_addr, def_order, loc).
